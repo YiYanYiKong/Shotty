@@ -55,10 +55,7 @@ final class ThumbnailPanel: NSPanel {
     init(url: URL, image: NSImage, screen: NSScreen) {
         self.url = url
         self.targetScreen = screen
-        // 固定宽度为主，按比例算高度；太扁或太高的图会在深色底上居中显示
-        let w: CGFloat = 240
-        let h = min(200, max(120, w * image.size.height / max(image.size.width, 1)))
-        let size = NSSize(width: w, height: h.rounded())
+        let size = Self.fitSize(for: image.size)
         super.init(contentRect: NSRect(origin: .zero, size: size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .floating
@@ -75,6 +72,19 @@ final class ThumbnailPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { false }
+
+    /// 图片区尺寸跟图片比例走：放进 240×200 的框里，最小 120×90；外面再加一圈白边（类似系统截图缩略图）。
+    /// 只有比例超出这个范围（长截图、细长条）时才裁：高图留顶部、宽图留左边，不留黑边
+    static let maxSize = NSSize(width: 240, height: 200)
+    static let minSize = NSSize(width: 120, height: 90)
+    static func fitSize(for img: NSSize) -> NSSize {
+        let iw = max(img.width, 1), ih = max(img.height, 1)
+        let k = min(maxSize.width / iw, maxSize.height / ih)
+        let w = min(maxSize.width, max(minSize.width, iw * k))
+        let h = min(maxSize.height, max(minSize.height, ih * k))
+        let f = ThumbnailView.frameInset * 2
+        return NSSize(width: w.rounded() + f, height: h.rounded() + f)
+    }
 
     func present() {
         // 从屏幕右边滑入
@@ -143,6 +153,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
     private weak var panel: ThumbnailPanel?
     private var hoverLayer: NSView!       // 悬停遮罩 + 按钮
     private var hoverButtons: [NSButton] = []
+    private var pillStack: NSStackView!
     private var cornerButtons: [NSButton] = []
     private var saveOrRevealButton: NSButton?   // 左上、右上、左下、右下
     private var toast: NSView!
@@ -150,7 +161,10 @@ final class ThumbnailView: NSView, NSDraggingSource {
     private let progress = CALayer()      // 底部倒计时细条
     private var downPoint: NSPoint?
     private var dragStarted = false
-    private static let radius: CGFloat = 12
+    private static let radius: CGFloat = 10
+    /// 白边宽度（类似系统截图缩略图的相框）
+    static let frameInset: CGFloat = 4
+    private var imageView: FillImageView!
 
     init(image: NSImage, panel: ThumbnailPanel) {
         self.image = image
@@ -160,18 +174,20 @@ final class ThumbnailView: NSView, NSDraggingSource {
         layer?.cornerRadius = Self.radius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(white: 0.12, alpha: 1).cgColor
+        layer?.backgroundColor = NSColor.white.cgColor
         layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
+        layer?.borderColor = NSColor(white: 0, alpha: 0.12).cgColor
 
-        let iv = NSImageView()
-        iv.image = image
-        iv.imageScaling = .scaleProportionallyUpOrDown
-        iv.autoresizingMask = [.width, .height] // 不用约束：NSImageView 的固有尺寸会把面板撑大
-        iv.unregisterDraggedTypes()
+        let iv = FillImageView(image: image)
+        iv.wantsLayer = true
+        iv.layer?.cornerRadius = Self.radius - Self.frameInset
+        iv.layer?.cornerCurve = .continuous
+        iv.layer?.masksToBounds = true
+        iv.layer?.backgroundColor = NSColor(white: 0.92, alpha: 1).cgColor   // 透明图（带阴影的窗口）垫浅灰
+        imageView = iv
         addSubview(iv)
 
-        progress.backgroundColor = NSColor(white: 1, alpha: 0.75).cgColor
+        progress.backgroundColor = NSColor(white: 0, alpha: 0.28).cgColor   // 画在底部白边里
         progress.anchorPoint = .zero
         progress.cornerRadius = 1
         layer?.addSublayer(progress)
@@ -185,10 +201,14 @@ final class ThumbnailView: NSView, NSDraggingSource {
 
     override func layout() {
         super.layout()
-        subviews.first?.frame = bounds
-        hoverLayer.frame = bounds
-        let d: CGFloat = 22, inset: CGFloat = 8
-        let xs = [inset, bounds.width - inset - d], ys = [bounds.height - inset - d, inset] // 非翻转坐标：上、下
+        let inner = bounds.insetBy(dx: Self.frameInset, dy: Self.frameInset)
+        imageView.frame = inner
+        hoverLayer.frame = inner
+        // 矮的卡片（扁图）三个按钮横排，否则竖排
+        pillStack.orientation = inner.height < 132 ? .horizontal : .vertical
+        // 角上按钮放在遮罩里（坐标相对图片区）
+        let d: CGFloat = 22, inset: CGFloat = 6
+        let xs = [inset, inner.width - inset - d], ys = [inner.height - inset - d, inset] // 非翻转坐标：上、下
         for (i, b) in cornerButtons.enumerated() {
             b.frame = CGRect(x: xs[i % 2], y: ys[i / 2], width: d, height: d)
         }
@@ -201,6 +221,8 @@ final class ThumbnailView: NSView, NSDraggingSource {
         hoverLayer = NSView()
         hoverLayer.wantsLayer = true
         hoverLayer.layer?.backgroundColor = NSColor(white: 0, alpha: 0.42).cgColor
+        hoverLayer.layer?.cornerRadius = Self.radius - Self.frameInset
+        hoverLayer.layer?.cornerCurve = .continuous
         hoverLayer.alphaValue = 0
         hoverLayer.autoresizingMask = [.width, .height]
         addSubview(hoverLayer)
@@ -212,6 +234,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
         let mid = NSStackView(views: [copy, edit, ocr])
         mid.orientation = .vertical
         mid.spacing = 5
+        pillStack = mid
         mid.translatesAutoresizingMaskIntoConstraints = false
         hoverLayer.addSubview(mid)
 
@@ -284,10 +307,10 @@ final class ThumbnailView: NSView, NSDraggingSource {
     }
 
     func startCountdown(_ duration: TimeInterval) {
-        let full = CGRect(x: 0, y: 0, width: bounds.width, height: 2)
+        let full = CGRect(x: 0, y: 0, width: bounds.width - Self.frameInset * 2 - 8, height: 2)
         progress.removeAllAnimations()
         progress.isHidden = false
-        progress.frame = CGRect(x: 0, y: 0, width: 0, height: 2)
+        progress.frame = CGRect(x: Self.frameInset + 4, y: 1, width: 0, height: 2)
         let a = CABasicAnimation(keyPath: "bounds.size.width")
         a.fromValue = full.width
         a.toValue = 0
@@ -400,5 +423,30 @@ final class ThumbnailView: NSView, NSDraggingSource {
         } else {
             panel.dismiss(slide: false) // 拖出去成功就收起，文件仍在保存目录
         }
+    }
+}
+
+/// 铺满显示图片（不留边）：比例刚好时就是完整的图；太高的图显示顶部，太宽的图显示左边
+final class FillImageView: NSView {
+    private let image: NSImage
+    init(image: NSImage) {
+        self.image = image
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let iw = image.size.width, ih = image.size.height
+        guard iw > 0, ih > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let viewAspect = bounds.width / bounds.height
+        var src = NSRect(x: 0, y: 0, width: iw, height: ih)   // 图片坐标，原点在左下
+        if iw / ih > viewAspect {
+            src.size.width = ih * viewAspect                   // 取左边（文字从左开始）
+        } else {
+            src.size.height = iw / viewAspect
+            src.origin.y = ih - src.height                     // 取顶部
+        }
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: bounds, from: src, operation: .sourceOver, fraction: 1)
     }
 }
