@@ -161,9 +161,9 @@ final class ThumbnailView: NSView, NSDraggingSource {
     private let progress = CALayer()      // 底部倒计时细条
     private var downPoint: NSPoint?
     private var dragStarted = false
-    private static let radius: CGFloat = 10
+    private static let radius: CGFloat = 6
     /// 白边宽度（类似系统截图缩略图的相框）
-    static let frameInset: CGFloat = 4
+    static let frameInset: CGFloat = 5
     private var imageView: FillImageView!
 
     init(image: NSImage, panel: ThumbnailPanel) {
@@ -180,9 +180,9 @@ final class ThumbnailView: NSView, NSDraggingSource {
 
         let iv = FillImageView(image: image)
         iv.wantsLayer = true
-        iv.layer?.cornerRadius = Self.radius - Self.frameInset
-        iv.layer?.cornerCurve = .continuous
         iv.layer?.masksToBounds = true
+        iv.layer?.borderWidth = 0.5                                          // 图片四周一圈细灰线，直角
+        iv.layer?.borderColor = NSColor(white: 0, alpha: 0.28).cgColor
         iv.layer?.backgroundColor = NSColor(white: 0.92, alpha: 1).cgColor   // 透明图（带阴影的窗口）垫浅灰
         imageView = iv
         addSubview(iv)
@@ -221,8 +221,6 @@ final class ThumbnailView: NSView, NSDraggingSource {
         hoverLayer = NSView()
         hoverLayer.wantsLayer = true
         hoverLayer.layer?.backgroundColor = NSColor(white: 0, alpha: 0.42).cgColor
-        hoverLayer.layer?.cornerRadius = Self.radius - Self.frameInset
-        hoverLayer.layer?.cornerCurve = .continuous
         hoverLayer.alphaValue = 0
         hoverLayer.autoresizingMask = [.width, .height]
         addSubview(hoverLayer)
