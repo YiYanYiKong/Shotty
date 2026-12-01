@@ -248,7 +248,7 @@ enum Renderer {
 
 class CanvasView: NSView, NSTextFieldDelegate {
     private(set) var source: CGImage
-    let imageSize: CGSize
+    private(set) var imageSize: CGSize
     private var nsImage: NSImage
     var marks: [Mark] = [] { didSet { needsDisplay = true; onChange?() } }
 
@@ -280,8 +280,15 @@ class CanvasView: NSView, NSTextFieldDelegate {
     private var drag: Drag?
     private var dragPushedUndo = false
 
-    // 撤销：每次改动前存一份
-    private var undoStack: [[Mark]] = []
+    // 撤销：每次改动前存一份；裁剪时连底图一起存
+    private struct UndoState { var marks: [Mark]; var image: (CGImage, CGSize)? = nil }
+    private var undoStack: [UndoState] = []
+
+    // 裁剪（编辑器用）：非 nil 表示正在裁剪，值是裁剪框（图片坐标）
+    private(set) var cropRect: CGRect? { didSet { needsDisplay = true } }
+    var onCropChange: ((Bool) -> Void)?
+    private enum CropDrag { case handle(Int, original: CGRect), move(start: CGPoint, original: CGRect), new(start: CGPoint) }
+    private var cropDrag: CropDrag?
 
     init(image: NSImage) {
         var r = CGRect(origin: .zero, size: image.size)
@@ -331,19 +338,150 @@ class CanvasView: NSView, NSTextFieldDelegate {
 
     /// 所有对 marks 的改动都走这里，先存一份用于撤销
     func mutate(_ change: (inout [Mark]) -> Void) {
-        undoStack.append(marks)
+        undoStack.append(UndoState(marks: marks))
         if undoStack.count > 200 { undoStack.removeFirst() }
         change(&marks)
     }
 
     func undo() {
+        if cropRect != nil { cancelCrop(); return }
         guard let prev = undoStack.popLast() else { return }
         selectedIndex = nil
-        marks = prev
+        if let (img, size) = prev.image { setImage(img, size: size) }
+        marks = prev.marks
+    }
+
+    private func setImage(_ cg: CGImage, size: CGSize) {
+        source = cg
+        imageSize = size
+        nsImage = NSImage(cgImage: cg, size: size)
+        needsDisplay = true
+    }
+
+    // MARK: 裁剪
+
+    func beginCrop() {
+        guard cropRect == nil else { return }
+        deselect()
+        window?.makeFirstResponder(self)
+        cropRect = CGRect(origin: .zero, size: imageSize)
+        onCropChange?(true)
+    }
+
+    func cancelCrop() {
+        guard cropRect != nil else { return }
+        cropRect = nil
+        cropDrag = nil
+        onCropChange?(false)
+    }
+
+    /// 按裁剪框裁底图（按像素取整），标注跟着平移；可撤销
+    func applyCrop() {
+        guard let r = cropRect else { return }
+        cropRect = nil
+        cropDrag = nil
+        onCropChange?(false)
+        let full = CGRect(origin: .zero, size: imageSize)
+        guard r.width >= 1, r.height >= 1, r.integral != full.integral else { return }
+        let px = CGFloat(source.width) / imageSize.width
+        let pr = CGRect(x: r.minX * px, y: r.minY * px, width: r.width * px, height: r.height * px).integral
+            .intersection(CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        guard let cut = source.cropping(to: pr) else { return }
+        let origin = CGPoint(x: pr.minX / px, y: pr.minY / px)
+        undoStack.append(UndoState(marks: marks, image: (source, imageSize)))
+        setImage(cut, size: CGSize(width: pr.width / px, height: pr.height / px))
+        marks = marks.map { m in
+            var m = m
+            m.points = m.points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) }
+            return m
+        }
+    }
+
+    /// 裁剪框的 8 个调整点：四角（左上、右上、右下、左下）+ 四边中点（上、右、下、左）
+    private static func cropHandles(_ r: CGRect) -> [CGPoint] {
+        [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY),
+         CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.maxX, y: r.midY), CGPoint(x: r.midX, y: r.maxY), CGPoint(x: r.minX, y: r.midY)]
+    }
+
+    private func cropMouseDown(_ p: CGPoint) {
+        guard let r = cropRect else { return }
+        let tol = 9 / scale
+        if let h = Self.cropHandles(r).firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) <= tol }) {
+            cropDrag = .handle(h, original: r)
+        } else if r.contains(p) {
+            cropDrag = .move(start: p, original: r)
+        } else {
+            cropDrag = .new(start: clampToImage(p))
+        }
+    }
+
+    private func clampToImage(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(p.x, 0), imageSize.width), y: min(max(p.y, 0), imageSize.height))
+    }
+
+    private func cropMouseDragged(_ raw: CGPoint) {
+        guard let d = cropDrag else { return }
+        let p = clampToImage(raw), minSide: CGFloat = 8
+        switch d {
+        case .new(let start):
+            cropRect = CGRect(x: min(start.x, p.x), y: min(start.y, p.y), width: abs(p.x - start.x), height: abs(p.y - start.y))
+        case .move(let start, let o):
+            let dx = min(max(raw.x - start.x, -o.minX), imageSize.width - o.maxX)
+            let dy = min(max(raw.y - start.y, -o.minY), imageSize.height - o.maxY)
+            cropRect = o.offsetBy(dx: dx, dy: dy)
+        case .handle(let h, let o):
+            var minX = o.minX, minY = o.minY, maxX = o.maxX, maxY = o.maxY
+            if [0, 3, 7].contains(h) { minX = min(p.x, maxX - minSide) }
+            if [1, 2, 5].contains(h) { maxX = max(p.x, minX + minSide) }
+            if [0, 1, 4].contains(h) { minY = min(p.y, maxY - minSide) }
+            if [2, 3, 6].contains(h) { maxY = max(p.y, minY + minSide) }
+            cropRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
+    }
+
+    private func drawCrop(_ r: CGRect) {
+        let px = 1 / scale
+        let full = NSBezierPath(rect: CGRect(origin: .zero, size: imageSize))
+        full.append(NSBezierPath(rect: r))
+        full.windingRule = .evenOdd
+        NSColor(white: 0, alpha: 0.5).setFill()
+        full.fill()
+        // 三分线
+        let thirds = NSBezierPath()
+        for i in 1...2 {
+            let x = r.minX + r.width * CGFloat(i) / 3, y = r.minY + r.height * CGFloat(i) / 3
+            thirds.move(to: CGPoint(x: x, y: r.minY)); thirds.line(to: CGPoint(x: x, y: r.maxY))
+            thirds.move(to: CGPoint(x: r.minX, y: y)); thirds.line(to: CGPoint(x: r.maxX, y: y))
+        }
+        thirds.lineWidth = px
+        NSColor(white: 1, alpha: 0.45).setStroke(); thirds.stroke()
+        let border = NSBezierPath(rect: r)
+        border.lineWidth = 1.5 * px
+        NSColor.white.setStroke(); border.stroke()
+        for (i, h) in Self.cropHandles(r).enumerated() {
+            let d = (i < 4 ? 10 : 8) * px
+            let c = NSBezierPath(rect: CGRect(x: h.x - d / 2, y: h.y - d / 2, width: d, height: d))
+            NSColor.white.setFill(); c.fill()
+            c.lineWidth = px
+            NSColor(white: 0, alpha: 0.4).setStroke(); c.stroke()
+        }
+        // 尺寸标签（像素）
+        let pxScale = CGFloat(source.width) / imageSize.width
+        let label = "\(Int((r.width * pxScale).rounded())) × \(Int((r.height * pxScale).rounded()))　回车确认 · Esc 取消"
+        let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11 * px, weight: .medium), .foregroundColor: NSColor.white]
+        let str = NSAttributedString(string: label, attributes: a)
+        let sz = str.size()
+        var o = CGPoint(x: r.minX, y: r.minY - sz.height - 8 * px)
+        if o.y < 0 { o.y = r.minY + 6 * px; o.x += 6 * px }
+        let bg = NSBezierPath(roundedRect: CGRect(x: o.x - 4 * px, y: o.y - 2 * px, width: sz.width + 8 * px, height: sz.height + 4 * px),
+                              xRadius: 4 * px, yRadius: 4 * px)
+        NSColor(white: 0, alpha: 0.65).setFill(); bg.fill()
+        str.draw(at: o)
     }
 
     func deselect() { if selectedIndex != nil { selectedIndex = nil } }
     func markIndexSelectForTest(_ i: Int) { selectedIndex = i }
+    func debugSetCrop(_ r: CGRect) { cropRect = r }
 
     func deleteSelected() {
         guard let i = selectedIndex, marks.indices.contains(i) else { return }
@@ -476,6 +614,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
         for (i, m) in marks.enumerated() where i != editingTextIndex { Renderer.draw(m, source: source, imageSize: imageSize) }
         if let c = current { Renderer.draw(c, source: source, imageSize: imageSize) }
         if let m = selectedMark { drawSelection(m) }
+        if let c = cropRect { drawCrop(c) }
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -520,6 +659,11 @@ class CanvasView: NSView, NSTextFieldDelegate {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self) // 结束正在输入的文字
+        if cropRect != nil {
+            cropMouseDown(toImageRaw(convert(event.locationInWindow, from: nil)))
+            if event.clickCount == 2 { applyCrop() }   // 双击确认
+            return
+        }
         if beginMarkInteraction(event) { return }
         deselect()
         guard let tool else { return }
@@ -536,6 +680,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if cropRect != nil { cropMouseDragged(toImageRaw(convert(event.locationInWindow, from: nil))); return }
         if let d = drag, let i = selectedIndex, marks.indices.contains(i) {
             let raw = toImageRaw(convert(event.locationInWindow, from: nil))
             let limit = allowedRect ?? CGRect(origin: .zero, size: imageSize)
@@ -557,7 +702,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
                     m.points = [corners[(h + 2) % 4], p]
                 }
             }
-            if !dragPushedUndo { undoStack.append(marks); dragPushedUndo = true }
+            if !dragPushedUndo { undoStack.append(UndoState(marks: marks)); dragPushedUndo = true }
             marks[i] = m
             return
         }
@@ -580,6 +725,12 @@ class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if cropRect != nil {
+            cropDrag = nil
+            // 点一下没拖出框：恢复成整张
+            if let r = cropRect, r.width < 2 || r.height < 2 { cropRect = CGRect(origin: .zero, size: imageSize) }
+            return
+        }
         if drag != nil { drag = nil; return }
         guard let c = current else { return }
         current = nil
@@ -647,6 +798,14 @@ class CanvasView: NSView, NSTextFieldDelegate {
     override func keyDown(with event: NSEvent) {
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let cmd = event.modifierFlags.contains(.command)
+        if cropRect != nil, !cmd {
+            switch event.keyCode {
+            case 36, 76: applyCrop()     // 回车：确认裁剪
+            case 53: cancelCrop()        // Esc：取消裁剪
+            default: break               // 裁剪时其他键不切工具
+            }
+            return
+        }
         if cmd {
             switch chars {
             case "z": undo()
@@ -711,6 +870,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     private var headControl: NSSegmentedControl!     // 线条：直线 / 箭头 / 双箭头
     private var penControl: NSSegmentedControl!      // 画笔：普通 / 荧光笔
     private var dashControl: NSSegmentedControl!     // 矩形、椭圆、线条：实线 / 虚线
+    private var cropButton: NSButton!
     private var saved = true
 
     private static let colors: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .black, .white]
@@ -787,6 +947,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             if primary { b.keyEquivalent = "" ; b.bezelColor = .controlAccentColor }
             return b
         }
+        cropButton = button("裁剪", "crop", #selector(cropTapped))
+        cropButton.toolTip = "裁剪：拖边和角调整，回车或双击确认，Esc 取消"
+        canvas.onCropChange = { [weak self] on in
+            guard let self else { return }
+            self.cropButton.title = on ? "确认裁剪" : "裁剪"
+            self.cropButton.bezelColor = on ? .controlAccentColor : nil
+            self.toolControl.isEnabled = !on
+        }
         let undo = button("撤销", "arrow.uturn.backward", #selector(undoTapped))
         let pin = button("钉住", "pin", #selector(pinTapped))
         let copy = button("复制", "doc.on.doc", #selector(copyTapped))
@@ -797,7 +965,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [toolControl, headControl, penControl, dashControl, colorControl, widthControl, spacer, undo, pin, copy, done])
+        let bar = NSStackView(views: [toolControl, headControl, penControl, dashControl, colorControl, widthControl, spacer, cropButton, undo, pin, copy, done])
         bar.toolTip = url.lastPathComponent
         bar.spacing = 10
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 80, bottom: 0, right: 12) // 左边让出红绿灯
@@ -885,9 +1053,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         if let i = Self.widths.firstIndex(of: m.width) { widthControl.selectedSegment = i }
     }
     @objc private func undoTapped() { canvas.undo(); focusCanvas() }
+    @objc private func cropTapped() {
+        if canvas.cropRect == nil { canvas.beginCrop() } else { canvas.applyCrop() }
+        focusCanvas()
+    }
     @objc private func copyTapped() { handle("copy") }
     @objc private func doneTapped() { handle("done") }
     @objc private func pinTapped() {
+        canvas.applyCrop()
         guard let data = canvas.renderPNG() else { return }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("shotty-pin-\(UUID().uuidString).png")
         try? data.write(to: tmp)
@@ -900,7 +1073,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     var debugCanvas: CanvasView { canvas }
 
     private func handle(_ cmd: String) {
+        if ["copy", "save", "done"].contains(cmd) { canvas.applyCrop() }   // 裁剪到一半就导出：先按当前框裁
         switch cmd {
+        case "crop": cropTapped()
         case "copy":
             guard let data = canvas.renderPNG() else { return }
             let pb = NSPasteboard.general

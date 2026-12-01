@@ -191,6 +191,49 @@ enum SelfTest {
         }
     }
 
+    /// 裁剪自检：编辑器里裁掉左上一块，检查尺寸、标注平移、撤销、导出；截下裁剪中和裁剪后的窗口
+    @MainActor
+    static func runCrop(image: URL, outDir: URL) {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let work = outDir.appendingPathComponent("work.png")
+        try? FileManager.default.removeItem(at: work)
+        try? FileManager.default.copyItem(at: image, to: work)
+        EditorWindowController.open(url: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard let w = NSApp.windows.first(where: { $0.isVisible && $0.delegate is EditorWindowController }),
+                  let c = w.delegate as? EditorWindowController, let v = w.contentView else { NSApp.terminate(nil); return }
+            let cv = c.debugCanvas
+            var log: [String] = []
+            func snap(_ name: String) {
+                v.layoutSubtreeIfNeeded(); v.display()
+                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent(name))
+                }
+            }
+            let orig = cv.imageSize, origPx = cv.source.width
+            cv.marks = [Mark(tool: .rect, color: .systemRed, width: 4, points: [CGPoint(x: 200, y: 150), CGPoint(x: 300, y: 220)])]
+            c.debugHandle("crop")
+            cv.debugSetCrop(CGRect(x: 100, y: 50, width: orig.width - 200, height: orig.height - 100))
+            snap("1-cropping.png")
+            cv.applyCrop()
+            let m = cv.marks[0]
+            log.append("原图 \(orig) 像素宽 \(origPx)")
+            log.append("裁后 \(cv.imageSize) 像素宽 \(cv.source.width) 退出裁剪: \(cv.cropRect == nil)")
+            log.append("标注平移到 \(m.points[0])（应为 100,100）")
+            snap("2-cropped.png")
+            cv.undo()
+            log.append("撤销后 \(cv.imageSize) 标注 \(cv.marks[0].points[0])")
+            c.debugHandle("crop")
+            cv.debugSetCrop(CGRect(x: 0, y: 0, width: orig.width / 2, height: orig.height / 2))
+            c.debugHandle("save")   // 裁剪中直接保存：先裁再存
+            let saved = NSImage(contentsOf: work)
+            log.append("裁剪中保存：文件尺寸 \(saved?.size ?? .zero) 退出裁剪: \(cv.cropRect == nil)")
+            try? log.joined(separator: "\n").write(to: outDir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
+    }
+
     /// 双指横扫自检（配合 --history-file / --save-folder 用临时位置）：左扫保存、小幅右扫弹回、竖扫不动、大幅右扫关闭
     @MainActor
     static func runSwipe(image: URL, out: URL) {

@@ -100,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfTest.runOCREnter(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
+        if let i = args.firstIndex(of: "--selftest-crop"), i + 2 < args.count {
+            SelfTest.runCrop(image: URL(fileURLWithPath: args[i + 1]), outDir: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
         if let i = args.firstIndex(of: "--selftest-styles"), i + 1 < args.count {
             SelfTest.runStyles(outDir: URL(fileURLWithPath: args[i + 1]))
             return
