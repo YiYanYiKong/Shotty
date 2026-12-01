@@ -15,6 +15,7 @@ swiftc -O -target arm64-apple-macosx14.0 \
   -framework AppKit -framework Carbon -framework ServiceManagement \
   -o "$APP/Contents/MacOS/Shotty" Sources/Shotty/*.swift
 cp Info.plist "$APP/Contents/Info.plist"
+cp Icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # 图标由 Icon/make_icon.swift 生成
 xattr -cr "$APP"
 IDENTITY="Shotty Local Signing"
 if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then

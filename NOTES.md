@@ -117,6 +117,7 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 - `History.swift`：历史存储 `History`（含缓存目录、超出删除、`persist` 保存到文件夹、`cleanOrphans`）、单张操作 `ShotActions`、历史窗口（`HistoryWindowController`、`HistoryGridView`、`HistoryTile`）
 - `Stitcher.swift`：长截图拼接算法；`ScrollCapture.swift`：长截图会话（`RegionFrameWindow` 选区框、`ScrollPreviewWindow` 预览、`ScrollToolbar` 工具栏、临时回车 / Esc、定时截取、三种完成方式）
 - `WindowShot.swift`：单独截窗口、带阴影版的尺寸测量和裁剪（`AlphaScan`）
+- `Icon/`：app 图标。`make_icon.swift` 用代码画（蓝紫渐变圆角方块 + 白色取景框三个角 + 右下角带白边的小图卡片，呼应右下角缩略图），生成 iconset 后用 `iconutil -c icns` 打包成 `AppIcon.icns`；`build.sh` 把它拷进 app，`Info.plist` 用 `CFBundleIconFile`。改图标：改脚本 → `swiftc Icon/make_icon.swift -o /tmp/mkicon && /tmp/mkicon 临时目录` → `iconutil -c icns 临时目录/AppIcon.iconset -o Icon/AppIcon.icns` → `./build.sh`。`preview.png` 是 1024 预览
 - `Log.swift`：运行日志 `~/Library/Logs/Shotty.log`（超过 512 KB 只留后一半；自检不写）。记录：截图完成（动作、文件名、大小、选区）、导出 / 写文件失败、缩略图弹出（位置、尺寸、张数）和收起原因（倒计时、点关闭、双指往右扫、拖出成功、进入标注、钉住、删除…）、读图重试、长截图没画面。用户说「某次没弹缩略图」时先按时间看这里
 - `PinWindow.swift`：贴图窗口（右键菜单、透明度、鼠标穿透）
 - `SelfTest.swift`：`--selftest` 自检
