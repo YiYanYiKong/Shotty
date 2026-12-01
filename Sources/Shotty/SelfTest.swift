@@ -111,6 +111,86 @@ enum SelfTest {
         }
     }
 
+    /// 标注样式自检：把直线 / 箭头 / 双箭头 / 虚线 / 荧光笔画到一张白底文字图上导出；再渲染编辑器工具栏在不同工具下的样子
+    @MainActor
+    static func runStyles(outDir: URL) {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let size = CGSize(width: 520, height: 360)
+        let bg = NSImage(size: size, flipped: true) { r in
+            NSColor.white.setFill(); r.fill()
+            let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 22), .foregroundColor: NSColor.black]
+            NSAttributedString(string: "荧光笔叠在这行文字上 Highlight me", attributes: a).draw(at: NSPoint(x: 20, y: 290))
+            return true
+        }
+        var r = CGRect(origin: .zero, size: size)
+        let cg = bg.cgImage(forProposedRect: &r, context: nil, hints: nil)!
+        func line(_ y: CGFloat, _ head: ArrowHead, dashed: Bool, color: NSColor = .systemRed) -> Mark {
+            Mark(tool: .arrow, color: color, width: 4, points: [CGPoint(x: 30, y: y), CGPoint(x: 230, y: y - 20)],
+                 style: MarkStyle(dashed: dashed, head: head))
+        }
+        var marks = [
+            line(40, .none, dashed: false), line(90, .end, dashed: false), line(140, .both, dashed: false),
+            line(190, .end, dashed: true, color: .systemBlue), line(240, .none, dashed: true, color: .systemBlue),
+            Mark(tool: .rect, color: .systemGreen, width: 4, points: [CGPoint(x: 280, y: 20), CGPoint(x: 490, y: 110)],
+                 style: MarkStyle(dashed: true)),
+            Mark(tool: .ellipse, color: .systemOrange, width: 2, points: [CGPoint(x: 290, y: 140), CGPoint(x: 480, y: 250)],
+                 style: MarkStyle(dashed: true)),
+        ]
+        var hl = Mark(tool: .pen, color: .systemYellow, width: 4, points: [], style: MarkStyle(highlighter: true))
+        hl.points = stride(from: 20.0, through: 380.0, by: 10).map { CGPoint(x: $0, y: 304) }
+        marks.append(hl)
+        var pen = Mark(tool: .pen, color: .systemRed, width: 2, points: [])
+        pen.points = stride(from: 0.0, through: 6.28, by: 0.2).map { CGPoint(x: 440 + cos($0) * 30, y: 310 + sin($0) * 20) }
+        marks.append(pen)
+        if let d = Renderer.renderPNG(source: cg, imageSize: size, marks: marks) {
+            try? d.write(to: outDir.appendingPathComponent("styles.png"))
+        }
+        // 编辑器工具栏：线条（按 L 变直线）、画笔（按 H 变荧光笔）、矩形
+        let tmp = outDir.appendingPathComponent("bg.png")
+        try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: tmp)
+        EditorWindowController.open(url: tmp)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard let w = NSApp.windows.first(where: { $0.isVisible && $0.delegate is EditorWindowController }),
+                  let c = w.delegate as? EditorWindowController, let v = w.contentView else { NSApp.terminate(nil); return }
+            func snap(_ name: String) {
+                v.layoutSubtreeIfNeeded()
+                let bar = NSRect(x: 0, y: v.bounds.height - 44, width: v.bounds.width, height: 44)
+                if let rep = v.bitmapImageRepForCachingDisplay(in: bar) {
+                    v.cacheDisplay(in: bar, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent(name))
+                }
+            }
+            func key(_ ch: String) {
+                let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                         context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: 0)!
+                c.debugCanvas.keyDown(with: e)
+            }
+            var log: [String] = []
+            key("l")
+            log.append("按 L：工具=\(c.debugCanvas.tool.map { "\($0)" } ?? "nil") 线头=\(c.debugCanvas.style.head)")
+            snap("bar-line.png")
+            key("a")
+            log.append("按 A：线头=\(c.debugCanvas.style.head)")
+            key("h")
+            log.append("按 H：工具=\(c.debugCanvas.tool.map { "\($0)" } ?? "nil") 荧光笔=\(c.debugCanvas.style.highlighter)")
+            snap("bar-pen.png")
+            c.debugHandle("tool:\(Tool.rect.rawValue)")
+            c.debugCanvas.applyStyle { $0.dashed = true }
+            c.debugHandle("style")
+            snap("bar-rect.png")
+            c.debugHandle("tool:\(Tool.text.rawValue)")
+            snap("bar-text.png")
+            // 选中已有标注后改样式只改它支持的项
+            c.debugCanvas.marks = [Mark(tool: .rect, color: .red, width: 4, points: [.zero, CGPoint(x: 50, y: 50)])]
+            c.debugCanvas.markIndexSelectForTest(0)
+            c.debugCanvas.applyStyle { $0.dashed = true; $0.head = .both }
+            let m = c.debugCanvas.marks[0]
+            log.append("选中矩形改样式：虚线=\(m.style.dashed) 线头没变=\(m.style.head == .end)")
+            try? log.joined(separator: "\n").write(to: outDir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
+    }
+
     /// 双指横扫自检（配合 --history-file / --save-folder 用临时位置）：左扫保存、小幅右扫弹回、竖扫不动、大幅右扫关闭
     @MainActor
     static func runSwipe(image: URL, out: URL) {

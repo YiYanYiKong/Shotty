@@ -591,6 +591,7 @@ final class OverlayView: CanvasView {
         case "save": controller?.finish(self, .saveToFolder)
         case "close": controller?.cancel()
         case "undo": undo()
+        case "style": toolbar?.refresh(); positionToolbar()
         default:
             if cmd.hasPrefix("tool:"), let raw = Int(cmd.dropFirst(5)) { selectTool(Tool(rawValue: raw)) }
         }
@@ -685,6 +686,10 @@ final class OverlayToolbar: NSView {
     private var toolButtons: [Tool: NSButton] = [:]
     private var colorButtons: [NSButton] = []
     private var widthButtons: [NSButton] = []
+    private var headButtons: [NSButton] = []      // 线条：直线 / 箭头 / 双箭头
+    private var penButtons: [NSButton] = []       // 画笔：普通 / 荧光笔
+    private var dashButton: NSButton!
+    private var variantSeparator: NSView!
     private var styleRow: NSStackView!
     private static let colors: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .black, .white]
     private static let widths: [CGFloat] = [2, 4, 7]
@@ -723,6 +728,26 @@ final class OverlayToolbar: NSView {
         r1.spacing = 2
 
         var row2: [NSView] = []
+        // 样式变体：只显示当前工具（或选中标注）对应的那组
+        for h in ArrowHead.allCases {
+            let b = iconButton(h.symbol, h.name, #selector(headTapped(_:)))
+            b.tag = h.rawValue
+            headButtons.append(b)
+            row2.append(b)
+        }
+        for (i, (sym, tip)) in [("scribble", "普通画笔 (P)"), ("highlighter", "荧光笔 (H)")].enumerated() {
+            let b = iconButton(sym, tip, #selector(penTapped(_:)))
+            b.tag = i
+            penButtons.append(b)
+            row2.append(b)
+        }
+        dashButton = NSButton(image: Self.dashIcon, target: self, action: #selector(dashTapped))
+        styleButton(dashButton)
+        dashButton.contentTintColor = .labelColor
+        dashButton.toolTip = "虚线"
+        row2.append(dashButton)
+        variantSeparator = separator()
+        row2.append(variantSeparator)
         for (i, w) in Self.widths.enumerated() {
             let b = NSButton(image: Self.dot(diameter: 3 + w * 1.3, color: .darkGray), target: self, action: #selector(widthTapped(_:)))
             styleButton(b)
@@ -807,8 +832,31 @@ final class OverlayToolbar: NSView {
         }
     }
 
+    private static let dashIcon: NSImage = {
+        let img = NSImage(size: NSSize(width: 18, height: 14), flipped: false) { r in
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: 1, y: r.midY)); p.line(to: NSPoint(x: r.maxX - 1, y: r.midY))
+            p.lineWidth = 2
+            p.setLineDash([4, 2.5], count: 2, phase: 0)
+            NSColor.black.setStroke(); p.stroke()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }()
+
     func refresh() {
         guard let o = overlay else { return }
+        let st = o.shownStyle, t = o.styleTool
+        func mark(_ b: NSButton, _ on: Bool) {
+            b.layer?.backgroundColor = on ? NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor : nil
+            b.contentTintColor = on ? .controlAccentColor : .labelColor
+        }
+        for b in headButtons { b.isHidden = t != .arrow; mark(b, st.head.rawValue == b.tag) }
+        for b in penButtons { b.isHidden = t != .pen; mark(b, (b.tag == 1) == st.highlighter) }
+        dashButton.isHidden = !(t?.supportsDash ?? false)
+        mark(dashButton, st.dashed)
+        variantSeparator.isHidden = !(t == .arrow || t == .pen || (t?.supportsDash ?? false))
         for (t, b) in toolButtons {
             let on = o.tool == t
             b.layer?.backgroundColor = on ? NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor : nil
@@ -827,6 +875,18 @@ final class OverlayToolbar: NSView {
     @objc private func toolTapped(_ b: NSButton) { overlay?.selectTool(Tool(rawValue: b.tag)) }
     @objc private func colorTapped(_ b: NSButton) { overlay?.applyColor(Self.colors[b.tag]); refresh() }
     @objc private func widthTapped(_ b: NSButton) { overlay?.applyWidth(Self.widths[b.tag]); refresh() }
+    @objc private func headTapped(_ b: NSButton) {
+        let h = ArrowHead(rawValue: b.tag) ?? .end
+        overlay?.applyStyle { $0.head = h }; refresh()
+    }
+    @objc private func penTapped(_ b: NSButton) {
+        let on = b.tag == 1
+        overlay?.applyStyle { $0.highlighter = on }; refresh()
+    }
+    @objc private func dashTapped() {
+        let on = !(overlay?.shownStyle.dashed ?? false)
+        overlay?.applyStyle { $0.dashed = on }; refresh()
+    }
     @objc private func undoTapped() { overlay?.command("undo") }
     @objc private func pinTapped() { overlay?.command("pin") }
     @objc private func ocrTapped() { overlay?.command("ocr") }

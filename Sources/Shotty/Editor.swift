@@ -21,8 +21,8 @@ enum Tool: Int, CaseIterable {
         switch self {
         case .rect: "矩形 (R)"
         case .ellipse: "椭圆 (O)"
-        case .arrow: "箭头 (A)"
-        case .pen: "画笔 (P)"
+        case .arrow: "线条 (A 箭头 / L 直线)"
+        case .pen: "画笔 (P / H 荧光笔)"
         case .text: "文字 (T)"
         case .mosaic: "马赛克 (M)"
         case .counter: "序号 (N)"
@@ -35,6 +35,35 @@ enum Tool: Int, CaseIterable {
         case .text: "t"; case .mosaic: "m"; case .counter: "n"
         }
     }
+
+    /// 能切实线 / 虚线的工具
+    var supportsDash: Bool { self == .rect || self == .ellipse || self == .arrow }
+}
+
+/// 线条两端：无（直线）、终点箭头、两端箭头
+enum ArrowHead: Int, CaseIterable {
+    case none, end, both
+    var symbol: String {
+        switch self {
+        case .none: "line.diagonal"
+        case .end: "arrow.up.right"
+        case .both: "arrow.up.left.and.arrow.down.right"
+        }
+    }
+    var name: String {
+        switch self {
+        case .none: "直线 (L)"
+        case .end: "箭头 (A)"
+        case .both: "双箭头"
+        }
+    }
+}
+
+/// 标注的样式选项（工具栏第二行 / 编辑器工具栏里切换）
+struct MarkStyle: Equatable {
+    var dashed = false
+    var head: ArrowHead = .end
+    var highlighter = false
 }
 
 struct Mark {
@@ -44,6 +73,10 @@ struct Mark {
     var points: [CGPoint]          // 图片坐标（左上角为原点，单位：点）
     var text = ""
     var number = 0
+    var style = MarkStyle()
+
+    /// 实际笔画粗细：荧光笔更粗
+    var lineWidth: CGFloat { tool == .pen && style.highlighter ? width * 3 + 8 : width }
 
     var start: CGPoint { points.first ?? .zero }
     var end: CGPoint { points.last ?? .zero }
@@ -65,22 +98,34 @@ enum Renderer {
             let p = NSBezierPath(rect: m.box)
             p.lineWidth = m.width
             p.lineJoinStyle = .round
+            if m.style.dashed { dash(p, m.width) }
             p.stroke()
         case .ellipse:
             let p = NSBezierPath(ovalIn: m.box)
             p.lineWidth = m.width
+            if m.style.dashed { dash(p, m.width) }
             p.stroke()
         case .arrow:
-            drawArrow(from: m.start, to: m.end, width: m.width)
+            drawLine(from: m.start, to: m.end, width: m.width, head: m.style.head, dashed: m.style.dashed)
         case .pen:
             guard m.points.count > 1 else { return }
             let p = NSBezierPath()
             p.move(to: m.points[0])
             for pt in m.points.dropFirst() { p.line(to: pt) }
-            p.lineWidth = m.width
+            p.lineWidth = m.lineWidth
             p.lineCapStyle = .round
             p.lineJoinStyle = .round
-            p.stroke()
+            if m.style.highlighter {
+                // 荧光笔：半透明 + 正片叠底，叠在文字上字还是清楚的
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current?.compositingOperation = .multiply
+                p.lineCapStyle = .square
+                m.color.withAlphaComponent(0.45).setStroke()
+                p.stroke()
+                NSGraphicsContext.restoreGraphicsState()
+            } else {
+                p.stroke()
+            }
         case .text:
             let shadow = NSShadow()
             shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
@@ -113,26 +158,42 @@ enum Renderer {
         }
     }
 
-    private static func drawArrow(from a: CGPoint, to b: CGPoint, width: CGFloat) {
+    /// 虚线：线段长短随粗细变化
+    private static func dash(_ p: NSBezierPath, _ w: CGFloat) {
+        p.setLineDash([max(6, w * 3), max(4, w * 2)], count: 2, phase: 0)
+        p.lineCapStyle = .butt
+    }
+
+    /// 线条：可选两端箭头、虚线
+    private static func drawLine(from a: CGPoint, to b: CGPoint, width: CGFloat, head: ArrowHead, dashed: Bool) {
         let dx = b.x - a.x, dy = b.y - a.y
         let len = hypot(dx, dy)
         guard len > 1 else { return }
         let ux = dx / len, uy = dy / len
-        let headLen = min(len, max(14, width * 4.5))
+        let heads = head == .both ? 2 : (head == .end ? 1 : 0)
+        let headLen = heads == 0 ? 0 : min(len / CGFloat(heads), max(14, width * 4.5))
         let headHalf = headLen * 0.55
-        let base = CGPoint(x: b.x - ux * headLen, y: b.y - uy * headLen)
+        // 杆子两端缩到箭头底部（多留 1 点，和箭头接上）
+        let endInset = head == .none ? 0 : headLen - 1
+        let startInset = head == .both ? headLen - 1 : 0
         let shaft = NSBezierPath()
-        shaft.move(to: a)
-        shaft.line(to: CGPoint(x: base.x + ux * 1, y: base.y + uy * 1))
+        shaft.move(to: CGPoint(x: a.x + ux * startInset, y: a.y + uy * startInset))
+        shaft.line(to: CGPoint(x: b.x - ux * endInset, y: b.y - uy * endInset))
         shaft.lineWidth = width
         shaft.lineCapStyle = .round
+        if dashed { dash(shaft, width) }
         shaft.stroke()
-        let head = NSBezierPath()
-        head.move(to: b)
-        head.line(to: CGPoint(x: base.x - uy * headHalf, y: base.y + ux * headHalf))
-        head.line(to: CGPoint(x: base.x + uy * headHalf, y: base.y - ux * headHalf))
-        head.close()
-        head.fill()
+        func tip(at t: CGPoint, ux: CGFloat, uy: CGFloat) {
+            let base = CGPoint(x: t.x - ux * headLen, y: t.y - uy * headLen)
+            let h = NSBezierPath()
+            h.move(to: t)
+            h.line(to: CGPoint(x: base.x - uy * headHalf, y: base.y + ux * headHalf))
+            h.line(to: CGPoint(x: base.x + uy * headHalf, y: base.y - ux * headHalf))
+            h.close()
+            h.fill()
+        }
+        if heads >= 1 { tip(at: b, ux: ux, uy: uy) }
+        if heads == 2 { tip(at: a, ux: -ux, uy: -uy) }
     }
 
     private static func drawMosaic(_ rect: CGRect, source: CGImage, imageSize: CGSize) {
@@ -202,6 +263,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
     var allowedRect: CGRect?             // 标注只能画在这个范围内（图片坐标）
     var color: NSColor = .systemRed
     var width: CGFloat = 4
+    var style = MarkStyle()               // 新画的标注用的样式（虚线、线头、荧光笔）
     var onChange: (() -> Void)?
     var onCommand: ((String) -> Void)?
     /// 选中的标注变了（参数是选中的标注，nil 表示取消选中），用来同步工具栏的颜色和粗细
@@ -281,6 +343,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     func deselect() { if selectedIndex != nil { selectedIndex = nil } }
+    func markIndexSelectForTest(_ i: Int) { selectedIndex = i }
 
     func deleteSelected() {
         guard let i = selectedIndex, marks.indices.contains(i) else { return }
@@ -300,6 +363,24 @@ class CanvasView: NSView, NSTextFieldDelegate {
         if let i = selectedIndex, marks.indices.contains(i), marks[i].tool != .mosaic { mutate { $0[i].width = w } }
     }
 
+    /// 工具栏改样式：记为默认，同时改到选中的标注上（只改它支持的那项）
+    func applyStyle(_ change: (inout MarkStyle) -> Void) {
+        change(&style)
+        guard let i = selectedIndex, marks.indices.contains(i) else { return }
+        var st = marks[i].style
+        change(&st)
+        let t = marks[i].tool
+        if !t.supportsDash { st.dashed = marks[i].style.dashed }
+        if t != .arrow { st.head = marks[i].style.head }
+        if t != .pen { st.highlighter = marks[i].style.highlighter }
+        if st != marks[i].style { mutate { $0[i].style = st } }
+    }
+
+    /// 样式行该按哪个工具显示：有选中的标注就看它，否则看当前工具
+    var styleTool: Tool? { selectedMark?.tool ?? tool }
+    /// 样式行该显示的样式
+    var shownStyle: MarkStyle { selectedMark?.style ?? style }
+
     // MARK: 命中检测
 
     /// 鼠标点到的标注（从最上面往下找）
@@ -310,7 +391,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     static func hit(_ m: Mark, _ p: CGPoint, tol: CGFloat) -> Bool {
-        let t = tol + m.width / 2
+        let t = tol + m.lineWidth / 2
         switch m.tool {
         case .rect:
             let outer = m.box.insetBy(dx: -t, dy: -t), inner = m.box.insetBy(dx: t, dy: t)
@@ -401,7 +482,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
     /// 选中效果：虚线框 + 白色调整点（线宽按屏幕像素算，不随缩放变粗变细）
     private func drawSelection(_ m: Mark) {
         let px = 1 / scale
-        let box = Self.bounds(of: m).insetBy(dx: -(m.width / 2 + 4 * px), dy: -(m.width / 2 + 4 * px))
+        let box = Self.bounds(of: m).insetBy(dx: -(m.lineWidth / 2 + 4 * px), dy: -(m.lineWidth / 2 + 4 * px))
         let dash = NSBezierPath(rect: box)
         dash.lineWidth = 1 * px
         dash.setLineDash([4 * px, 3 * px], count: 2, phase: 0)
@@ -450,7 +531,7 @@ class CanvasView: NSView, NSTextFieldDelegate {
             let n = (marks.filter { $0.tool == .counter }.map(\.number).max() ?? 0) + 1
             mutate { $0.append(Mark(tool: .counter, color: color, width: width, points: [p], number: n)) }
         default:
-            current = Mark(tool: tool, color: color, width: width, points: [p, p])
+            current = Mark(tool: tool, color: color, width: width, points: [p, p], style: style)
         }
     }
 
@@ -589,8 +670,21 @@ class CanvasView: NSView, NSTextFieldDelegate {
                               125: CGPoint(x: 0, y: step), 126: CGPoint(x: 0, y: -step)][event.keyCode]!
             mutate { $0[i].points = $0[i].points.map { CGPoint(x: $0.x + d.x, y: $0.y + d.y) } }
         default:
-            if let t = Tool.allCases.first(where: { $0.key == chars }) { onCommand?("tool:\(t.rawValue)") }
-            else { super.keyDown(with: event) }
+            // L / H：线条、画笔的变体（直线、荧光笔）；A / P 切回箭头、普通画笔
+            let variants: [String: (Tool, (inout MarkStyle) -> Void)] = [
+                "a": (.arrow, { if $0.head == .none { $0.head = .end } }),
+                "l": (.arrow, { $0.head = .none }),
+                "p": (.pen, { $0.highlighter = false }),
+                "h": (.pen, { $0.highlighter = true }),
+            ]
+            if let (t, change) = variants[chars] {
+                change(&style)
+                if tool == t { onCommand?("style") } else { onCommand?("tool:\(t.rawValue)") }
+            } else if let t = Tool.allCases.first(where: { $0.key == chars }) {
+                onCommand?("tool:\(t.rawValue)")
+            } else {
+                super.keyDown(with: event)
+            }
         }
     }
 
@@ -614,6 +708,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     private var toolControl: NSSegmentedControl!
     private var colorControl: NSSegmentedControl!
     private var widthControl: NSSegmentedControl!
+    private var headControl: NSSegmentedControl!     // 线条：直线 / 箭头 / 双箭头
+    private var penControl: NSSegmentedControl!      // 画笔：普通 / 荧光笔
+    private var dashControl: NSSegmentedControl!     // 矩形、椭圆、线条：实线 / 虚线
     private var saved = true
 
     private static let colors: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .black, .white]
@@ -635,7 +732,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         let vf = screen.visibleFrame
         let barH: CGFloat = 44
         let s = min(1, (vf.width * 0.85 - 32) / image.size.width, (vf.height * 0.85 - barH - 32) / image.size.height)
-        let w = max(720, image.size.width * s + 32), h = max(320, image.size.height * s + 32 + barH)
+        let w = max(900, image.size.width * s + 32), h = max(320, image.size.height * s + 32 + barH)
         let win = NSWindow(contentRect: NSRect(x: vf.midX - w / 2, y: vf.midY - h / 2, width: w, height: h),
                            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
@@ -643,7 +740,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         win.titleVisibility = .hidden          // 工具栏占了标题栏，显示标题会和工具叠在一起
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
-        win.minSize = NSSize(width: 720, height: 300)
+        win.minSize = NSSize(width: 900, height: 300)
         super.init(window: win)
         win.delegate = self
         build(image: image, barHeight: barH)
@@ -672,6 +769,18 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
                                               target: self, action: #selector(widthChanged(_:)))
         widthControl.selectedSegment = 1
 
+        headControl = NSSegmentedControl(images: ArrowHead.allCases.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.name)! },
+                                         trackingMode: .selectOne, target: self, action: #selector(headChanged))
+        for h in ArrowHead.allCases { headControl.setToolTip(h.name, forSegment: h.rawValue) }
+        penControl = NSSegmentedControl(images: ["scribble", "highlighter"].map { NSImage(systemSymbolName: $0, accessibilityDescription: nil)! },
+                                        trackingMode: .selectOne, target: self, action: #selector(penChanged))
+        penControl.setToolTip("普通画笔 (P)", forSegment: 0)
+        penControl.setToolTip("荧光笔 (H)：半透明，叠在文字上字还看得清", forSegment: 1)
+        dashControl = NSSegmentedControl(images: [Self.lineIcon(dashed: false), Self.lineIcon(dashed: true)],
+                                         trackingMode: .selectOne, target: self, action: #selector(dashChanged))
+        dashControl.setToolTip("实线", forSegment: 0)
+        dashControl.setToolTip("虚线", forSegment: 1)
+
         func button(_ title: String, _ symbol: String, _ action: Selector, primary: Bool = false) -> NSButton {
             let b = NSButton(title: title, image: NSImage(systemSymbolName: symbol, accessibilityDescription: title)!, target: self, action: action)
             b.imagePosition = .imageLeading
@@ -681,12 +790,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         let undo = button("撤销", "arrow.uturn.backward", #selector(undoTapped))
         let pin = button("钉住", "pin", #selector(pinTapped))
         let copy = button("复制", "doc.on.doc", #selector(copyTapped))
+        // 工具栏放不下文字了：这三个只留图标
+        for b in [undo, pin, copy] { b.toolTip = b.title; b.title = ""; b.imagePosition = .imageOnly }
         let done = button("完成", "checkmark", #selector(doneTapped), primary: true)
         done.toolTip = "保存、复制，并回到右下角缩略图（回车）"
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [toolControl, colorControl, widthControl, spacer, undo, pin, copy, done])
+        let bar = NSStackView(views: [toolControl, headControl, penControl, dashControl, colorControl, widthControl, spacer, undo, pin, copy, done])
         bar.toolTip = url.lastPathComponent
         bar.spacing = 10
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 80, bottom: 0, right: 12) // 左边让出红绿灯
@@ -705,6 +816,45 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         saved = true
+        updateStyleUI()
+    }
+
+    /// 实线 / 虚线图标
+    static func lineIcon(dashed: Bool) -> NSImage {
+        let img = NSImage(size: NSSize(width: 18, height: 14), flipped: false) { r in
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: 1, y: r.midY)); p.line(to: NSPoint(x: r.maxX - 1, y: r.midY))
+            p.lineWidth = 2
+            if dashed { p.setLineDash([4, 2.5], count: 2, phase: 0) }
+            NSColor.black.setStroke(); p.stroke()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    /// 按当前工具（或选中的标注）显示对应的样式选项
+    private func updateStyleUI() {
+        let t = canvas.styleTool, st = canvas.shownStyle
+        headControl.isHidden = t != .arrow
+        penControl.isHidden = t != .pen
+        dashControl.isHidden = !(t?.supportsDash ?? false)
+        headControl.selectedSegment = st.head.rawValue
+        penControl.selectedSegment = st.highlighter ? 1 : 0
+        dashControl.selectedSegment = st.dashed ? 1 : 0
+    }
+
+    @objc private func headChanged() {
+        let h = ArrowHead(rawValue: headControl.selectedSegment) ?? .end
+        canvas.applyStyle { $0.head = h }; focusCanvas()
+    }
+    @objc private func penChanged() {
+        let on = penControl.selectedSegment == 1
+        canvas.applyStyle { $0.highlighter = on }; focusCanvas()
+    }
+    @objc private func dashChanged() {
+        let on = dashControl.selectedSegment == 1
+        canvas.applyStyle { $0.dashed = on }; focusCanvas()
     }
 
     private static func swatch(_ c: NSColor) -> NSImage {
@@ -717,13 +867,19 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    @objc private func toolChanged() { canvas.tool = Tool(rawValue: toolControl.selectedSegment) ?? .arrow; focusCanvas() }
+    @objc private func toolChanged() {
+        canvas.tool = Tool(rawValue: toolControl.selectedSegment) ?? .arrow
+        canvas.deselect()
+        updateStyleUI()
+        focusCanvas()
+    }
     // 改颜色 / 粗细：有选中的标注就直接改它
     @objc private func colorChanged() { canvas.applyColor(Self.colors[colorControl.selectedSegment]); focusCanvas() }
     @objc private func widthChanged(_ s: NSSegmentedControl) { canvas.applyWidth(Self.widths[s.selectedSegment]); focusCanvas() }
 
     /// 选中某个标注时，工具栏显示它的颜色和粗细
     private func syncStyle(to m: Mark?) {
+        updateStyleUI()
         guard let m else { return }
         if let i = Self.colors.firstIndex(of: m.color) { colorControl.selectedSegment = i }
         if let i = Self.widths.firstIndex(of: m.width) { widthControl.selectedSegment = i }
@@ -738,6 +894,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         PinWindow.pin(url: tmp)
     }
     private func focusCanvas() { window?.makeFirstResponder(canvas) }
+
+    /// 自检用
+    func debugHandle(_ cmd: String) { handle(cmd) }
+    var debugCanvas: CanvasView { canvas }
 
     private func handle(_ cmd: String) {
         switch cmd {
@@ -760,7 +920,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             if cmd.hasPrefix("tool:"), let raw = Int(cmd.dropFirst(5)), let t = Tool(rawValue: raw) {
                 toolControl.selectedSegment = raw
                 canvas.tool = t
+                canvas.deselect()
             }
+            updateStyleUI()   // 也处理 "style"（按 L / H 等切换了变体）
         }
     }
 
