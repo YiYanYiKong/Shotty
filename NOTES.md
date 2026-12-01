@@ -49,7 +49,7 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
   - **回车 = 复制并关闭**：识别时 Shotty 临时到前台让结果窗口接管键盘（关窗后把焦点还给原来的 app；从选区识别时不先还焦点）。在文本框里编辑时回车也是复制并关闭，⇧回车 / ⌥回车 换行。回车不挂在按钮的 keyEquivalent 上（会抢在文本框前面，⇧回车也触发），而是由 `OCRPanel.keyDown` 和文本框代理处理，修饰键在 `sendEvent` 里记录
   - 选项（参考 iShot，选择会记住，存在 UserDefaults 的 `ocr.*`）：合并成一段（中文直接连，英文加空格）、英文标点（，。：（）等转英文）、忽略零碎行（汉字加字母数字少于 2 个的行，多半是图标被认成的杂字）、连续识别（再次识别追加到同一窗口，段之间空一行）、置顶（默认开）。改前三个选项会按原始识别结果重新生成文字，手动改过的内容会被覆盖
   - 没做 iShot 的「固定区域」（反复识别同一块，主要用于视频字幕）
-  - **翻译预留**：顶部「原文 | 译文」切换，「译文」现在是灰的（提示「翻译功能开发中」）。代码里有 `Translator` 协议和 `OCRPanel.translator`，实现协议并赋值后「译文」就会启用，在 `tabChanged()` 里请求翻译；`OCRResult.languages` 可以用来判断翻译方向
+  - **翻译**（`Translate.swift`，2026-11-30）：顶部「原文 | 译文」切换（⌘T），用系统 Translation 框架离线翻译（macOS 15+）。译文页左边有「译成」下拉：自动（原文中文 → 英文，否则 → 简体中文）、简体中文、English、日本語、한국어、繁體中文，选择会记住。按行翻译，保留换行；PDF 段落先勾「合并成一段」效果更好。切到译文页自动复制译文，回车 = 复制当前页并关闭；原文、译文都可手动改，切换时各自保留。语言包没下载时由系统弹下载提示（通过窗口里一个看不见的 SwiftUI `translationTask` 视图）；失败会退回原文页并在底部说明原因。自检实测英→中、中→英都正常
   - 同一行的多个片段按从左到右拼成一行
   - 入口：快捷键 **⌃⌥O**（框选或单击窗口后直接识别，不进标注，不存文件）；选区工具栏的「识别文字」按钮（识别原始画面，不含标注）；缩略图悬停时的「识别文字」胶囊按钮；菜单栏「识别文字」
 - **截图历史**（`History.swift`）：截图完成（✓、钉住、保存）和标注保存时记录，最多 100 条，存在 `~/Library/Application Support/Shotty/history.json`（记路径、时间、像素尺寸）；文件不在了自动清掉
@@ -83,6 +83,7 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 - `open -W ~/Applications/Shotty.app --args --history-file 临时.json --selftest-scroll 输出目录`：长截图端到端，真实窗口程序化快速平滑滚动、实际截屏拼接，和原图比，检查回车 / Esc 临时键注册和释放，检查预览 1:1、底部对齐、最下面一屏和框里画面逐行一致，并截选区框、预览、工具栏三个窗口。会往剪贴板写一张图
 - `open -W ~/Applications/Shotty.app --args --selftest-enter 图片 输出.txt`：模拟按回车 / ⇧回车，检查关窗、换行、剪贴板（会改动剪贴板）。从后台启动时系统常拒绝切前台，「是 key 窗口」一项可能是 false，不代表真实使用有问题
 - `open -W ~/Applications/Shotty.app --args --selftest-ocrpanel 图片 输出.png`：弹出识别结果卡片，用 ScreenCaptureKit 只截这个窗口
+- `~/Applications/Shotty.app/Contents/MacOS/Shotty --selftest-translate 图片 输出目录`：识别后切到译文页，8 秒后把状态和译文写进 `log.txt`
 - `open -W ~/Applications/Shotty.app --args --selftest-overlay 输出目录`：用合成的假屏幕和两个假窗口跑一遍全屏选区，输出选区阶段、编辑阶段和导出结果三张 PNG，不截真实屏幕
 
 ## 代码结构（Sources/Shotty）
@@ -92,7 +93,8 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 - `HotKey.swift`：Carbon 全局快捷键（不需要辅助功能权限）
 - `Thumbnail.swift`：右下角缩略图面板、叠放布局、拖出文件、悬停按钮
 - `Editor.swift`：标注模型 `Mark`、`Renderer`（画布和导出共用同一套绘制代码，支持裁剪导出）、`CanvasView`（编辑窗口和全屏选区共用）、编辑窗口
-- `OCR.swift`：`OCRResult`（行、语言、合并成段）、`Translator` 翻译协议（预留）、文字识别、结果卡片 `OCRPanel`
+- `OCR.swift`：`OCRResult`（行、语言、合并成段）、文字识别、结果卡片 `OCRPanel`
+- `Translate.swift`：目标语言 `TranslateTarget`、`TranslatorHost`（把 SwiftUI `translationTask` 包成回调，逐行批量翻译）
 - `History.swift`：历史存储 `History`（含缓存目录、超出删除、`persist` 保存到文件夹、`cleanOrphans`）、单张操作 `ShotActions`、历史窗口（`HistoryWindowController`、`HistoryGridView`、`HistoryTile`）
 - `Stitcher.swift`：长截图拼接算法；`ScrollCapture.swift`：长截图会话（`RegionFrameWindow` 选区框、`ScrollPreviewWindow` 预览、`ScrollToolbar` 工具栏、临时回车 / Esc、定时截取、三种完成方式）
 - `WindowShot.swift`：单独截窗口、带阴影版的尺寸测量和裁剪（`AlphaScan`）
@@ -117,7 +119,6 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 ## 下一步候选
 
 - 右下角缩略图加点「小巧思」（用户提过，想好了再说）
-- 翻译：实现 `Translator` 协议接入翻译服务，OCR 卡片的「译文」就会启用
 - 长截图自动滚动（需要「辅助功能」权限模拟滚轮）
 - 快捷键可在设置里改（现在 ⌃⌥A / ⌃⌥O / ⌃⌥H 写死在 `AppDelegate.swift`）
 - 识别窗口里的控件（iShot 那样细到按钮、区域）

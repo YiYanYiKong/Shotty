@@ -104,6 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfTest.runOCREnter(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
+        if let i = args.firstIndex(of: "--selftest-translate"), i + 2 < args.count {
+            SelfTest.runTranslate(image: URL(fileURLWithPath: args[i + 1]), outDir: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
         if let i = args.firstIndex(of: "--selftest-ocrpanel"), i + 2 < args.count {
             SelfTest.runOCRPanel(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return

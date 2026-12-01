@@ -86,15 +86,6 @@ struct OCROptions {
     }
 }
 
-// MARK: - 翻译接口（预留）
-
-/// 以后接入翻译服务时实现这个协议，并赋值给 `OCRPanel.translator`，「译文」页就会启用
-protocol Translator {
-    var name: String { get }
-    func translate(_ text: String, from: NLLanguage?, to: NLLanguage,
-                   completion: @escaping (Result<String, Error>) -> Void)
-}
-
 // MARK: - 识别
 
 /// 文字识别：系统 Vision 框架，离线，中英文
@@ -171,10 +162,16 @@ enum OCR {
 
 // MARK: - 结果窗口
 
-/// 右下角浮出的识别结果卡片：原文可编辑；顶部「原文 | 译文」切换，译文等接入翻译后启用
+/// 右下角浮出的识别结果卡片：原文、译文都可编辑；顶部「原文 | 译文」切换（⌘T），复制的是当前显示的那页
 final class OCRPanel: NSPanel, NSTextViewDelegate {
     private static var open: [OCRPanel] = []
-    static var translator: Translator?          // 预留：接入翻译后赋值
+    private let translator = TranslatorHost()
+    private let targetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// 原文（含手动修改）；在原文页时以文本框为准
+    private var originalText = ""
+    /// 译文缓存：对应的原文 + 目标语言 + 内容（含手动修改）
+    private var translation: (source: String, target: String, text: String)?
+    private var showingTranslation: Bool { tabs.selectedSegment == 1 }
     /// 关窗后把焦点还给这个 app（识别时 Shotty 临时到前台，才能接回车 / Esc）
     private var previousApp: NSRunningApplication?
 
@@ -280,11 +277,24 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
         tabs.controlSize = .small
         tabs.setWidth(52, forSegment: 0)
         tabs.setWidth(52, forSegment: 1)
-        tabs.setEnabled(Self.translator != nil, forSegment: 1)
-        tabs.setToolTip(Self.translator == nil ? "翻译功能开发中" : "查看译文", forSegment: 1)
+        tabs.setEnabled(TranslatorHost.isAvailable, forSegment: 1)
+        tabs.setToolTip("原文（⌘T 切换）", forSegment: 0)
+        tabs.setToolTip(TranslatorHost.isAvailable ? "系统离线翻译（⌘T 切换）" : "翻译需要 macOS 15 或更新版本", forSegment: 1)
+        // 目标语言：只在译文页显示
+        targetPopup.controlSize = .small
+        targetPopup.font = .systemFont(ofSize: 11)
+        for t in TranslateTarget.allCases {
+            targetPopup.addItem(withTitle: t == .auto ? "译成：自动" : "译成：\(t.title)")
+            targetPopup.lastItem?.representedObject = t.rawValue
+        }
+        targetPopup.selectItem(at: TranslateTarget.allCases.firstIndex(of: TranslateTarget.saved) ?? 0)
+        targetPopup.target = self
+        targetPopup.action = #selector(targetChanged)
+        targetPopup.toolTip = "自动：原文是中文就译成英文，否则译成简体中文"
+        targetPopup.isHidden = true
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let header = NSStackView(views: [icon, title, langChip, headerSpacer, tabs])
+        let header = NSStackView(views: [icon, title, langChip, headerSpacer, targetPopup, tabs])
         header.spacing = 6
 
         // 正文：圆角卡片里的可编辑文本
@@ -360,6 +370,10 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
         let footer = NSStackView(views: [status, footSpacer, copyButton, copyCloseButton])
         footer.spacing = 8
 
+        // 看不见的 SwiftUI 视图，用来调系统翻译（缺语言包时系统下载提示附在这个窗口上）
+        translator.view.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+        bg.addSubview(translator.view)
+
         for v in [header, card, optionRow, footer] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             bg.addSubview(v)
@@ -410,9 +424,13 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
             return
         }
         render()
+        makeFirstResponder(nil)
+        if showingTranslation {
+            translateNow()
+            return
+        }
         copyText(textView.string)
         status.stringValue = r.isEmpty ? "这次没有识别到文字 · \(summary)" : "已复制 · \(summary) · 回车关闭"
-        makeFirstResponder(nil)
         textView.scrollToEndOfDocument(nil)
     }
 
@@ -425,9 +443,85 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
 
     var currentText: String { textView.string }
 
-    /// 按当前选项重新生成文字（手动改过的内容会被覆盖）
+    /// 按当前选项重新生成原文（手动改过的内容会被覆盖）
     private func render() {
-        textView.string = segments.map { $0.formatted(options) }.joined(separator: "\n\n")
+        originalText = segments.map { $0.formatted(options) }.joined(separator: "\n\n")
+        if !showingTranslation { textView.string = originalText }
+    }
+
+    // MARK: 翻译
+
+    private var mainLanguage: NLLanguage? {
+        segments.flatMap(\.languages).first
+    }
+
+    private var targetID: String {
+        let t = TranslateTarget(rawValue: targetPopup.selectedItem?.representedObject as? String ?? "") ?? .auto
+        return t.resolved(source: mainLanguage)
+    }
+
+    /// 切到译文页或原文 / 目标语言变了时调用：有缓存直接显示，否则请求翻译
+    private func translateNow() {
+        let src = originalText, target = targetID
+        if let t = translation, t.source == src, t.target == target {
+            showTranslated(t.text, target: target)
+            return
+        }
+        guard !src.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            textView.string = ""
+            status.stringValue = "没有可翻译的文字"
+            return
+        }
+        textView.string = ""
+        spinner.isHidden = false
+        spinner.startAnimation(nil)
+        copyButton.isEnabled = false
+        copyCloseButton.isEnabled = false
+        status.stringValue = "正在翻译成 \(TranslateTarget.name(of: target))…"
+        translator.translate(src, source: mainLanguage, target: target) { [weak self] r in
+            guard let self else { return }
+            self.spinner.stopAnimation(nil)
+            self.spinner.isHidden = true
+            guard self.showingTranslation, self.originalText == src, self.targetID == target else { return }
+            switch r {
+            case .success(let text):
+                self.translation = (src, target, text)
+                self.showTranslated(text, target: target)
+            case .failure(let e):
+                // 失败就回到原文页，提示原因
+                self.tabs.selectedSegment = 0
+                self.targetPopup.isHidden = true
+                self.textView.string = self.originalText
+                self.copyButton.isEnabled = !self.segments.isEmpty
+                self.copyCloseButton.isEnabled = self.copyButton.isEnabled
+                self.status.stringValue = e.message
+            }
+        }
+    }
+
+    private func showTranslated(_ text: String, target: String) {
+        textView.string = text
+        copyButton.isEnabled = true
+        copyCloseButton.isEnabled = true
+        copyText(text)
+        status.stringValue = "已复制译文 · \(TranslateTarget.name(of: target)) · 回车关闭"
+        textView.scrollToBeginningOfDocument(nil)
+    }
+
+    /// 离开当前页前，把文本框里的手动修改存回去
+    private func stashEdits(wasTranslation: Bool) {
+        if wasTranslation {
+            if let t = translation { translation = (t.source, t.target, textView.string) }
+        } else {
+            originalText = textView.string
+        }
+    }
+
+    @objc private func targetChanged() {
+        let t = TranslateTarget(rawValue: targetPopup.selectedItem?.representedObject as? String ?? "") ?? .auto
+        TranslateTarget.saved = t
+        stashEdits(wasTranslation: true)
+        if showingTranslation { translateNow() }
     }
 
     private func copyText(_ t: String) {
@@ -460,19 +554,50 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
         OCROptions.saved = options
         if b.tag <= 2, !segments.isEmpty {
             render()
+            if showingTranslation { translateNow(); return }
             copyText(textView.string)
             status.stringValue = "已复制 · \(summary)"
         }
     }
 
+    private var lastTab = 0
     @objc private func tabChanged() {
-        // 译文页：接入 Translator 后在这里请求翻译并显示；现在只有原文
-        if tabs.selectedSegment == 1, Self.translator == nil { tabs.selectedSegment = 0 }
+        let now = tabs.selectedSegment
+        guard now != lastTab else { return }
+        stashEdits(wasTranslation: lastTab == 1)
+        lastTab = now
+        targetPopup.isHidden = now != 1
+        if now == 1 {
+            translateNow()
+        } else {
+            translator.cancel()
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            textView.string = originalText
+            copyButton.isEnabled = !segments.isEmpty
+            copyCloseButton.isEnabled = copyButton.isEnabled
+            if !segments.isEmpty {
+                copyText(originalText)
+                status.stringValue = "已复制 · \(summary) · 回车关闭"
+            }
+        }
+    }
+
+    /// ⌘T：原文 / 译文 切换
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.shift, .option, .command, .control])
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "t", tabs.isEnabled(forSegment: 1),
+           !segments.isEmpty {
+            tabs.selectedSegment = showingTranslation ? 0 : 1
+            tabChanged()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     @objc private func copyTapped() {
         copyText(textView.string)
-        status.stringValue = "已复制 · \(summary)"
+        status.stringValue = showingTranslation ? "已复制译文" : "已复制 · \(summary)"
     }
 
     @objc private func copyCloseTapped() {
@@ -500,6 +625,7 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
     override func cancelOperation(_ sender: Any?) { close() }
 
     override func close() {
+        translator.cancel()
         super.close()
         OCRPanel.open.removeAll { $0 === self }
         // 没有别的 Shotty 窗口在用时，把焦点还给原来的 app
@@ -511,4 +637,6 @@ final class OCRPanel: NSPanel, NSTextViewDelegate {
     /// 自检用
     static var debugLast: OCRPanel? { open.last }
     var debugTextView: NSTextView? { textView }
+    var debugStatus: String { status.stringValue }
+    func debugShowTranslation() { tabs.selectedSegment = 1; tabChanged() }
 }

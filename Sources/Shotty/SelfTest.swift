@@ -110,6 +110,44 @@ enum SelfTest {
         }
     }
 
+    /// 翻译自检：识别图片后切到译文页，等结果或系统下载提示，截下 Shotty 所有窗口，记录状态
+    @MainActor
+    static func runTranslate(image: URL, outDir: URL) {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        var log: [String] = []
+        OCRPanel.showRecognizing(fileURL: image)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard let p = OCRPanel.debugLast else { NSApp.terminate(nil); return }
+            log.append("原文: \(p.currentText.prefix(80))")
+            p.debugShowTranslation()
+            log.append("切换后状态: \(p.debugStatus)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                log.append("8 秒后状态: \(p.debugStatus)")
+                log.append("8 秒后文本: \(p.currentText.prefix(200))")
+                log.append("有附加 sheet: \(p.attachedSheet != nil)")
+                Task { @MainActor in
+                    let pid = ProcessInfo.processInfo.processIdentifier
+                    if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+                        let mine = content.windows.filter { $0.owningApplication?.processID == pid && $0.frame.width > 50 }
+                        log.append("Shotty 窗口数: \(mine.count)")
+                        for (i, w) in mine.enumerated() {
+                            let cfg = SCStreamConfiguration()
+                            cfg.width = Int(w.frame.width * 2)
+                            cfg.height = Int(w.frame.height * 2)
+                            cfg.ignoreShadowsSingleWindow = true
+                            if let img = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg) {
+                                try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?
+                                    .write(to: outDir.appendingPathComponent("win\(i).png"))
+                            }
+                        }
+                    }
+                    try? log.joined(separator: "\n").write(to: outDir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
     /// 回车自检：模拟按键，检查窗口是否关闭、⇧回车是否换行
     @MainActor
     static func runOCREnter(image: URL, out: URL) {
