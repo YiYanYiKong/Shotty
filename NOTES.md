@@ -2,9 +2,11 @@
 
 macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（类似系统截图），并附带标注编辑器。原生 Swift + AppKit，没有第三方依赖。
 
-本地 git 仓库（分支 `main`，没有远程）。2026-11-30 建库，首个提交是 v0.4 的全部内容；之后每完成一段改动就提交一次。
+- **GitHub**：公开仓库 https://github.com/YiYanYiKong/Shotty （MIT，分支 `main`）。提交作者邮箱用 GitHub 匿名邮箱（全局 git 配置已改，2026-11-30 推送前也把旧提交的邮箱改写过）。推送、发 Release 需要用户明确要求
+- **发布**：`release.sh` 编 arm64 + x86_64 通用版、ad-hoc 签名、打成 `dist/Shotty-<版本>.zip`（`dist/` 不进 git）；`gh release create v<版本> dist/Shotty-<版本>.zip` 上传。没有 Apple 公证，README 里写了「隐私与安全性 → 仍要打开」的步骤。版本号在 `Info.plist`（现在 0.5.0）
+- **bundle id**：`io.github.yiyanyikong.shotty`（2026-11-30 从旧 id 改过来，旧设置用 `defaults export/import` 迁移，屏幕录制权限要重新给，开机启动要在菜单里重新勾）
 
-## 现状（2026-11-30，v0.4：五个计划功能全部完成）
+## 现状（2026-11-30，v0.5）
 
 已实现：
 - 菜单栏常驻（无 Dock 图标），全局快捷键默认 **⌃⌥A** 截图、**⌃⌥O** 识别文字、**⌃⌥H** 截图历史（⌘⇧2 与系统冲突，已弃用）
