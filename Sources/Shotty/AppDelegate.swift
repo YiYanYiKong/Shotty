@@ -32,7 +32,6 @@ enum Prefs {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private var hotKeys: [HotKey] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 自检：--history-file 路径，用独立的历史文件，不动真实历史
@@ -42,19 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = CommandLine.arguments.firstIndex(of: "--save-folder"), i + 1 < CommandLine.arguments.count {
             Prefs.saveFolderOverride = URL(fileURLWithPath: CommandLine.arguments[i + 1])
         }
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--selftest") }) {
+            ShortcutAction.defaults = UserDefaults(suiteName: "io.github.yiyanyikong.shotty.selftest")!   // 自检不动真实设置
+        }
         setupMenu()
-        // ⌃⌥H：截图历史
-        if let hk = HotKey(keyCode: kVK_ANSI_H, modifiers: controlKey | optionKey, handler: { HistoryWindowController.show() }) {
-            hotKeys.append(hk)
-        }
-        // ⌃⌥A：区域截图（⌘⇧2 与系统冲突，先换这个）
-        if let hk = HotKey(keyCode: kVK_ANSI_A, modifiers: controlKey | optionKey, handler: { [weak self] in self?.capture() }) {
-            hotKeys.append(hk)
-        }
-        // ⌃⌥O：框选后直接识别文字
-        if let hk = HotKey(keyCode: kVK_ANSI_O, modifiers: controlKey | optionKey, handler: { [weak self] in self?.captureText() }) {
-            hotKeys.append(hk)
-        }
+        // 全局快捷键（默认 ⌃⌥A 截图、⌃⌥O 识别文字、⌃⌥H 截图历史），可在「快捷键设置…」里改
+        ShortcutCenter.shared.configure([
+            .capture: { [weak self] in self?.capture() },
+            .ocr: { [weak self] in self?.captureText() },
+            .history: { HistoryWindowController.show() },
+        ])
         // 调试：open Shotty.app --args --show 图片路径，跳过选区直接走"截完"流程
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--selftest-overlay"), i + 1 < args.count {
@@ -102,6 +98,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let i = args.firstIndex(of: "--selftest-enter"), i + 2 < args.count {
             SelfTest.runOCREnter(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
+        if let i = args.firstIndex(of: "--selftest-shortcuts"), i + 1 < args.count {
+            SelfTest.runShortcuts(outDir: URL(fileURLWithPath: args[i + 1]))
             return
         }
         if let i = args.firstIndex(of: "--selftest-translate"), i + 2 < args.count {
@@ -217,8 +217,8 @@ extension AppDelegate {
             sub.addItem(mi)
         }
         sub.addItem(.separator())
-        let all = NSMenuItem(title: "显示全部…", action: #selector(showHistory), keyEquivalent: "h")
-        all.keyEquivalentModifierMask = [.control, .option]
+        let all = NSMenuItem(title: "显示全部…", action: #selector(showHistory), keyEquivalent: "")
+        ShortcutAction.history.shortcut?.apply(to: all)
         all.target = self
         sub.addItem(all)
         let clear = NSMenuItem(title: "清空历史记录…", action: #selector(clearHistory), keyEquivalent: "")
@@ -250,11 +250,11 @@ extension AppDelegate {
 extension AppDelegate: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let shot = NSMenuItem(title: "截图", action: #selector(capture), keyEquivalent: "a")
-        shot.keyEquivalentModifierMask = [.control, .option]
+        let shot = NSMenuItem(title: "截图", action: #selector(capture), keyEquivalent: "")
+        ShortcutAction.capture.shortcut?.apply(to: shot)
         menu.addItem(shot)
-        let text = NSMenuItem(title: "识别文字", action: #selector(captureText), keyEquivalent: "o")
-        text.keyEquivalentModifierMask = [.control, .option]
+        let text = NSMenuItem(title: "识别文字", action: #selector(captureText), keyEquivalent: "")
+        ShortcutAction.ocr.shortcut?.apply(to: text)
         menu.addItem(text)
         menu.addItem(historyMenuItem())
         menu.addItem(NSMenuItem(title: "打开图片标注…", action: #selector(openEditorFromFile), keyEquivalent: ""))
@@ -270,6 +270,7 @@ extension AppDelegate: NSMenuDelegate {
         shadow.state = Prefs.windowShadow ? .on : .off
         shadow.toolTip = "单击截窗口、没有调整选区时，导出带系统阴影的透明背景图"
         menu.addItem(shadow)
+        menu.addItem(NSMenuItem(title: "快捷键设置…", action: #selector(showShortcuts), keyEquivalent: ""))
         let login = NSMenuItem(title: "开机启动", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -282,6 +283,8 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "退出 Shotty", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) { item.target = self }
     }
+
+    @objc private func showShortcuts() { ShortcutsWindowController.show() }
 
     @objc private func openPrivacy() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)

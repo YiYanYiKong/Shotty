@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import AppKit
 import ScreenCaptureKit
 
@@ -107,6 +108,49 @@ enum SelfTest {
                 }
                 NSApp.terminate(nil)
             }
+        }
+    }
+
+    /// 快捷键自检：用独立设置；模拟录制各种按键，检查保存、冲突提示、注册结果，最后渲染窗口
+    @MainActor
+    static func runShortcuts(outDir: URL) {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        ShortcutAction.allCases.forEach { $0.resetToDefault() }
+        ShortcutCenter.shared.reload()
+        var log: [String] = ["默认: " + ShortcutAction.allCases.map { "\($0.title)=\($0.shortcut?.display ?? "-")" }.joined(separator: " ")]
+        log.append("注册失败: \(ShortcutCenter.shared.failed.map(\.title))")
+        ShortcutsWindowController.show()
+        guard let w = ShortcutsWindowController.debugCurrent, let r = w.debugRecorder(.capture) else { NSApp.terminate(nil); return }
+        func press(_ code: Int, _ m: NSEvent.ModifierFlags, _ name: String) {
+            r.startRecording()
+            r.handle(keyCode: code, modifiers: m)
+            log.append("\(name): 截图=\(ShortcutAction.capture.shortcut?.display ?? "未设置") 录制中=\(r.isRecording) 提示=\(w.debugMessage)")
+            r.stopRecording()
+        }
+        press(kVK_ANSI_S, [], "只按 S")
+        press(kVK_ANSI_S, [.shift], "⇧S")
+        press(kVK_ANSI_O, [.control, .option], "⌃⌥O（和识别文字重复）")
+        press(kVK_ANSI_3, [.command, .shift], "⌘⇧3（系统截图）")
+        press(kVK_ANSI_X, [.control, .option, .command], "⌃⌥⌘X")
+        log.append("⌃⌥⌘X 注册失败: \(ShortcutCenter.shared.failed.contains(.capture))")
+        press(kVK_F5, [], "F5")
+        press(kVK_Escape, [], "Esc")
+        r.clear()
+        log.append("清除后: \(ShortcutAction.capture.shortcut?.display ?? "未设置") 提示=\(w.debugMessage)")
+        // 菜单项显示
+        let mi = NSMenuItem(title: "t", action: nil, keyEquivalent: "")
+        Shortcut(keyCode: kVK_F5, modifiers: []).apply(to: mi)
+        log.append("F5 菜单键: \(mi.keyEquivalent.unicodeScalars.first!.value == UInt32(NSF5FunctionKey))")
+        r.startRecording()
+        r.handle(keyCode: kVK_ANSI_A, modifiers: [.control, .option])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if let v = w.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("window.png"))
+            }
+            try? log.joined(separator: "\n").write(to: outDir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+            UserDefaults.standard.removePersistentDomain(forName: "io.github.yiyanyikong.shotty.selftest")
+            NSApp.terminate(nil)
         }
     }
 
