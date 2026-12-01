@@ -87,11 +87,14 @@ final class History {
         cleanOrphans()
     }
 
-    /// 缓存目录里没有历史记录对应的文件（比如历史被清空、程序中途退出）删掉
+    /// 缓存目录里没有历史记录对应的文件（比如历史被清空、程序中途退出）删掉。
+    /// 最近 1 分钟内新建的不删：可能是刚写好、还没登记进历史的截图（启动后第一张截图曾因此被误删）
     func cleanOrphans() {
         let known = Set(items.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.cacheDir, includingPropertiesForKeys: nil)) ?? []
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.cacheDir, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        let recent = Date().addingTimeInterval(-60)
         for f in files where !known.contains(f.standardizedFileURL.path) {
+            if let c = (try? f.resourceValues(forKeys: [.creationDateKey]))?.creationDate, c > recent { continue }
             try? FileManager.default.removeItem(at: f)
         }
     }

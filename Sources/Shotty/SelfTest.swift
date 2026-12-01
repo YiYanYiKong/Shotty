@@ -303,6 +303,38 @@ enum SelfTest {
         step()
     }
 
+    /// 启动后第一张截图自检（必须配合 --history-file 指向临时目录）：写文件 → 加历史 → 弹缩略图，文件不能被清理掉；
+    /// 再检查清理孤儿文件时：刚建的保留，10 分钟前的删除
+    @MainActor
+    static func runFirstShot(image: URL, out: URL) {
+        var log: [String] = []
+        let fm = FileManager.default
+        guard CommandLine.arguments.contains("--history-file") else {
+            try? "必须传 --history-file 临时路径，不碰真实缓存".write(to: out, atomically: true, encoding: .utf8)
+            NSApp.terminate(nil); return
+        }
+        // 和 OverlayController.finish 一样的顺序
+        // 用写入而不是复制：复制会保留源文件的创建时间，和真实截图（新写入）不一样
+        guard let data = try? Data(contentsOf: image) else {
+            try? "读不到测试图片".write(to: out, atomically: true, encoding: .utf8)
+            NSApp.terminate(nil); return
+        }
+        let url = History.newCaptureURL()
+        try? data.write(to: url)
+        History.shared.add(url)
+        ThumbnailManager.shared.show(url: url)
+        log.append("第一张：文件还在 \(fm.fileExists(atPath: url.path))，进了历史 \(History.shared.items.first?.path == url.standardizedFileURL.path)，弹出缩略图 \(ThumbnailManager.shared.debugPanels.count == 1)")
+        let fresh = History.cacheDir.appendingPathComponent("刚写的孤儿.png")
+        let stale = History.cacheDir.appendingPathComponent("旧孤儿.png")
+        try? data.write(to: fresh)
+        try? data.write(to: stale)
+        try? fm.setAttributes([.creationDate: Date().addingTimeInterval(-600)], ofItemAtPath: stale.path)
+        History.shared.cleanOrphans()
+        log.append("清理：刚写的保留 \(fm.fileExists(atPath: fresh.path))，旧的删除 \(!fm.fileExists(atPath: stale.path))，历史里的保留 \(fm.fileExists(atPath: url.path))")
+        try? log.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
+        NSApp.terminate(nil)
+    }
+
     /// 双指横扫自检（配合 --history-file / --save-folder 用临时位置）：左扫保存、小幅右扫弹回、竖扫不动、大幅右扫关闭
     @MainActor
     static func runSwipe(image: URL, out: URL) {

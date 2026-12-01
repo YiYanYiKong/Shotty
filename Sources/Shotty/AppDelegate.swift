@@ -44,6 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains(where: { $0.hasPrefix("--selftest") }) {
             ShortcutAction.defaults = UserDefaults(suiteName: "io.github.yiyanyikong.shotty.selftest")!   // 自检不动真实设置
         }
+        // 启动时就加载历史（会清理缓存里的孤儿文件）：不能等到第一次截图才加载，否则刚写好的截图会被当成孤儿删掉
+        _ = History.shared
         setupMenu()
         // 全局快捷键（默认 ⌃⌥A 截图、⌃⌥O 识别文字、⌃⌥H 截图历史），可在「快捷键设置…」里改
         ShortcutCenter.shared.configure([
@@ -98,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let i = args.firstIndex(of: "--selftest-enter"), i + 2 < args.count {
             SelfTest.runOCREnter(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
+        if let i = args.firstIndex(of: "--selftest-firstshot"), i + 2 < args.count {
+            SelfTest.runFirstShot(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
         if let i = args.firstIndex(of: "--selftest-thumbflow"), i + 2 < args.count {
