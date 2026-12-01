@@ -90,7 +90,7 @@ final class ScrollCaptureSession {
     func finish(_ how: Finish) {
         let (result, gaps) = engine.finish()
         stop()
-        guard let img = result else { return }
+        guard let img = result else { Log.write("长截图：结束时还没有画面，没有输出"); return }
         if how == .ocr { OCRPanel.showRecognizing(image: img); return }
         let rep = NSBitmapImageRep(cgImage: img)
         rep.size = NSSize(width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)

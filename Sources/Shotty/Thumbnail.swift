@@ -7,13 +7,21 @@ final class ThumbnailManager {
     /// 自检用
     var debugPanels: [ThumbnailPanel] { panels }
 
-    func show(url: URL, note: String? = nil) {
-        guard let image = NSImage(contentsOf: url) else { return }
+    func show(url: URL, note: String? = nil, retry: Int = 0) {
+        guard let image = NSImage(contentsOf: url), image.size.width > 0 else {
+            // 刚写完的文件偶尔读不到：稍等再试，最多 3 次
+            Log.write("缩略图：读图失败 \(url.lastPathComponent) 第 \(retry + 1) 次")
+            if retry < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.show(url: url, note: note, retry: retry + 1) }
+            }
+            return
+        }
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main!
         let panel = ThumbnailPanel(url: url, image: image, screen: screen)
         panels.insert(panel, at: 0)
         layout(animated: true)
         panel.present()
+        Log.write("缩略图：弹出 \(url.lastPathComponent) 位置 \(panel.homeOrigin) 尺寸 \(panel.frame.size) 共 \(panels.count) 张")
         if let note { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { panel.flash(note) } }
     }
 
@@ -108,16 +116,17 @@ final class ThumbnailPanel: NSPanel {
     func restartTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: Self.lifetime, repeats: false) { [weak self] _ in
-            self?.dismiss(slide: true)
+            self?.dismiss(slide: true, reason: "倒计时到")
         }
         thumbView?.startCountdown(Self.lifetime)
     }
 
     func pauseTimer() { timer?.invalidate(); timer = nil; thumbView?.stopCountdown() }
 
-    func dismiss(slide: Bool) {
+    func dismiss(slide: Bool, reason: String) {
         timer?.invalidate()
         guard isPresented else { return }
+        Log.write("缩略图：收起 \(url.lastPathComponent)（\(reason)）")
         isPresented = false
         ThumbnailManager.shared.remove(self)
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -128,12 +137,12 @@ final class ThumbnailPanel: NSPanel {
     }
 
     // MARK: 按钮动作
-    func edit() { dismiss(slide: false); EditorWindowController.open(url: url) }
+    func edit() { dismiss(slide: false, reason: "进入标注"); EditorWindowController.open(url: url) }
     func copy() { Clipboard.copyFile(url); thumbView.flash("已复制") }
-    func closeWithoutDelete() { dismiss(slide: true) }
+    func closeWithoutDelete() { dismiss(slide: true, reason: "点关闭") }
     func ocr() { OCRPanel.showRecognizing(fileURL: url) }
-    func pin() { dismiss(slide: false); PinWindow.pin(url: url) }
-    func reveal() { NSWorkspace.shared.activateFileViewerSelecting([url]); dismiss(slide: false) }
+    func pin() { dismiss(slide: false, reason: "钉住"); PinWindow.pin(url: url) }
+    func reveal() { NSWorkspace.shared.activateFileViewerSelecting([url]); dismiss(slide: false, reason: "在 Finder 中显示") }
     func flash(_ text: String) { thumbView.flash(text) }
     /// 保存到截图文件夹：从缓存搬过去，之后不会被清理
     func save() {
@@ -146,7 +155,7 @@ final class ThumbnailPanel: NSPanel {
     func trash() {
         try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
         History.shared.remove(url)
-        dismiss(slide: true)
+        dismiss(slide: true, reason: "删除")
     }
 }
 
@@ -167,6 +176,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
     private var swipeDX: CGFloat = 0, swipeDY: CGFloat = 0
     private enum SwipeAxis { case undecided, horizontal, ignored }
     private var swipeAxis: SwipeAxis = .undecided
+    private var swipeActive = false   // 只认从缩略图上开始的手势（滑进来时正在滚动的不算）
     static let swipeThreshold: CGFloat = 70
     private let progress = CALayer()      // 底部倒计时细条
     private var downPoint: NSPoint?
@@ -415,8 +425,9 @@ final class ThumbnailView: NSView, NSDraggingSource {
         guard let panel, panel.isPresented else { return }
         switch step {
         case .began:
-            swipeDX = 0; swipeDY = 0; swipeAxis = .undecided
+            swipeDX = 0; swipeDY = 0; swipeAxis = .undecided; swipeActive = true
         case .changed:
+            guard swipeActive else { return }
             swipeDX += dx; swipeDY += dy
             if swipeAxis == .undecided, hypot(swipeDX, swipeDY) > 6 {
                 swipeAxis = abs(swipeDX) > abs(swipeDY) ? .horizontal : .ignored
@@ -438,11 +449,12 @@ final class ThumbnailView: NSView, NSDraggingSource {
                 toast.alphaValue = 0
             }
         case .ended:
-            guard swipeAxis == .horizontal else { swipeAxis = .undecided; return }
+            defer { swipeActive = false }
+            guard swipeActive, swipeAxis == .horizontal else { swipeAxis = .undecided; return }
             swipeAxis = .undecided
             toast.alphaValue = 0
             if swipeDX > Self.swipeThreshold {
-                panel.dismiss(slide: true)
+                panel.dismiss(slide: true, reason: "双指往右扫")
                 return
             }
             NSAnimationContext.runAnimationGroup { ctx in
@@ -491,7 +503,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
             panel.alphaValue = 1
             panel.restartTimer()
         } else {
-            panel.dismiss(slide: false) // 拖出去成功就收起，文件仍在保存目录
+            panel.dismiss(slide: false, reason: "拖出成功") // 拖出去成功就收起，文件仍在保存目录
         }
     }
 }

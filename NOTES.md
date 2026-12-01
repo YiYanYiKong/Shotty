@@ -100,6 +100,7 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 - `~/Applications/Shotty.app/Contents/MacOS/Shotty --selftest-styles 输出目录`：把直线 / 箭头 / 双箭头 / 虚线 / 荧光笔画到白底文字图上导出 `styles.png`，并渲染编辑器工具栏在各工具下的样子，模拟按 L / A / H
 - `~/Applications/Shotty.app/Contents/MacOS/Shotty --selftest-crop 图片 输出目录`：编辑器里裁剪，检查尺寸、标注平移、撤销、裁剪中保存，截下裁剪中的窗口
 - `~/Applications/Shotty.app/Contents/MacOS/Shotty --history-file 临时.json --save-folder 临时目录 --selftest-pin 图片 输出目录`：钉图右键菜单、透明度、穿透与恢复、保存、原始大小
+- `~/Applications/Shotty.app/Contents/MacOS/Shotty --history-file 临时.json --selftest-thumbflow 图片 log.txt`：模拟「焦点还给原 app → 弹缩略图」8 次，检查窗口是否真的在屏幕上可见（台前调度开着也正常）
 - `~/Applications/Shotty.app/Contents/MacOS/Shotty --selftest-shortcuts 输出目录`：模拟录制各种按键（缺修饰键、重复、系统冲突、F 键、Esc、清除），结果写进 `log.txt`，并渲染设置窗口。所有 `--selftest*` 都用独立的快捷键设置，不动真实设置
 - `open -W ~/Applications/Shotty.app --args --selftest-overlay 输出目录`：用合成的假屏幕和两个假窗口跑一遍全屏选区，输出选区阶段、编辑阶段和导出结果三张 PNG，不截真实屏幕
 
@@ -116,6 +117,7 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 - `History.swift`：历史存储 `History`（含缓存目录、超出删除、`persist` 保存到文件夹、`cleanOrphans`）、单张操作 `ShotActions`、历史窗口（`HistoryWindowController`、`HistoryGridView`、`HistoryTile`）
 - `Stitcher.swift`：长截图拼接算法；`ScrollCapture.swift`：长截图会话（`RegionFrameWindow` 选区框、`ScrollPreviewWindow` 预览、`ScrollToolbar` 工具栏、临时回车 / Esc、定时截取、三种完成方式）
 - `WindowShot.swift`：单独截窗口、带阴影版的尺寸测量和裁剪（`AlphaScan`）
+- `Log.swift`：运行日志 `~/Library/Logs/Shotty.log`（超过 512 KB 只留后一半；自检不写）。记录：截图完成（动作、文件名、大小、选区）、导出 / 写文件失败、缩略图弹出（位置、尺寸、张数）和收起原因（倒计时、点关闭、双指往右扫、拖出成功、进入标注、钉住、删除…）、读图重试、长截图没画面。用户说「某次没弹缩略图」时先按时间看这里
 - `PinWindow.swift`：贴图窗口（右键菜单、透明度、鼠标穿透）
 - `SelfTest.swift`：`--selftest` 自检
 
@@ -136,6 +138,7 @@ macOS 菜单栏截图工具：截完在右下角弹出可拖动的缩略图（�
 
 ## 下一步候选
 
+- 偶尔回车后不弹缩略图（2026-11-30 用户报告：普通框选，剪贴板里有图）：代码路径、台前调度下连续弹出都没复现。已加运行日志、缩略图读图重试、双指扫只认从缩略图上开始的手势；下次出现时看 `~/Library/Logs/Shotty.log`。另外桌宠 Clawd on Desk 的窗口层级 1500，停在右下角时会挡住缩略图左边一部分
 - 右下角缩略图加点「小巧思」（用户提过，想好了再说）
 - 长截图自动滚动（需要「辅助功能」权限模拟滚轮）
 - 识别窗口里的控件（iShot 那样细到按钮、区域）

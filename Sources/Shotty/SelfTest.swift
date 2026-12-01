@@ -271,6 +271,38 @@ enum SelfTest {
         }
     }
 
+    /// 缩略图弹出自检：模拟「回车 → 焦点还给原 app → 弹缩略图」，多次弹出，检查窗口是否真的在屏幕上可见
+    @MainActor
+    static func runThumbFlow(image: URL, out: URL) {
+        var log: [String] = []
+        let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        var round = 0
+        func step() {
+            guard round < 8 else {
+                try? log.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
+                NSApp.terminate(nil); return
+            }
+            round += 1
+            NSApp.activate(ignoringOtherApps: true)
+            finder?.activate()              // 和 close() 一样：先把焦点还回去
+            let delay = [0.0, 0.05, 0.0, 0.2, 0.0, 0.0, 0.1, 0.0][round - 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                ThumbnailManager.shared.show(url: image)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    let ps = ThumbnailManager.shared.debugPanels
+                    let p = ps.first!
+                    let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(p.windowNumber)) as? [[String: Any]])?.first
+                    let onscreen = info?[kCGWindowIsOnscreen as String] as? Bool ?? false
+                    let alpha = info?[kCGWindowAlpha as String] as? Double ?? -1
+                    let b = info?[kCGWindowBounds as String] as? [String: Double] ?? [:]
+                    log.append("第\(round)次 delay=\(delay) 面板数=\(ps.count) visible=\(p.isVisible) occlusion可见=\(p.occlusionState.contains(.visible)) onscreen=\(onscreen) alpha=\(alpha) frame=\(p.frame.origin) home=\(p.homeOrigin) cg=\(b["X"] ?? -1),\(b["Y"] ?? -1)")
+                    step()
+                }
+            }
+        }
+        step()
+    }
+
     /// 双指横扫自检（配合 --history-file / --save-folder 用临时位置）：左扫保存、小幅右扫弹回、竖扫不动、大幅右扫关闭
     @MainActor
     static func runSwipe(image: URL, out: URL) {

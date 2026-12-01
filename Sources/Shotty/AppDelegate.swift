@@ -100,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfTest.runOCREnter(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
+        if let i = args.firstIndex(of: "--selftest-thumbflow"), i + 2 < args.count {
+            SelfTest.runThumbFlow(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
         if let i = args.firstIndex(of: "--selftest-pin"), i + 2 < args.count {
             SelfTest.runPin(image: URL(fileURLWithPath: args[i + 1]), outDir: URL(fileURLWithPath: args[i + 2]))
             return

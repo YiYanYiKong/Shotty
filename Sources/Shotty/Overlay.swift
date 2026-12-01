@@ -142,11 +142,12 @@ final class OverlayController {
             if let img = view.source.cropping(to: crop) { OCRPanel.showRecognizing(image: img, returnFocusTo: prev) }
             return
         }
-        guard let data = view.exportPNG() else { cancel(); return }
+        guard let data = view.exportPNG() else { Log.write("完成：导出失败，取消（\(action)）"); cancel(); return }
         close()
         // 默认存到 Shotty 缓存（跟着历史自动清理）；开了「自动保存到文件夹」则直接存到截图文件夹
         let url = History.newCaptureURL()
-        guard (try? data.write(to: url)) != nil else { NSSound.beep(); return }
+        guard (try? data.write(to: url)) != nil else { Log.write("完成：写文件失败 \(url.path)"); NSSound.beep(); return }
+        Log.write("完成：\(action) \(url.lastPathComponent) \(data.count / 1024) KB 选区 \(view.selection.integral)")
         History.shared.add(url)
         switch action {
         case .done:
