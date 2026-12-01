@@ -4,6 +4,8 @@ import AppKit
 final class ThumbnailManager {
     static let shared = ThumbnailManager()
     private var panels: [ThumbnailPanel] = []
+    /// 自检用
+    var debugPanels: [ThumbnailPanel] { panels }
 
     func show(url: URL, note: String? = nil) {
         guard let image = NSImage(contentsOf: url) else { return }
@@ -50,6 +52,7 @@ final class ThumbnailPanel: NSPanel {
     var isPresented = false
     private var timer: Timer?
     private var thumbView: ThumbnailView!
+    var debugView: ThumbnailView { thumbView }
     static let lifetime: TimeInterval = 8
 
     init(url: URL, image: NSImage, screen: NSScreen) {
@@ -147,17 +150,24 @@ final class ThumbnailPanel: NSPanel {
     }
 }
 
-/// 缩略图内容：拖出去就是文件；单击进入标注；悬停时出现半透明遮罩和按钮
+/// 缩略图内容：单击进入标注；鼠标拖出去就是文件；悬停时角上出现 关闭 / 保存；右键菜单放其余功能；
+/// 触控板双指往右扫 = 关闭，往左扫 = 保存
 final class ThumbnailView: NSView, NSDraggingSource {
     private let image: NSImage
     private weak var panel: ThumbnailPanel?
     private var hoverLayer: NSView!       // 悬停遮罩 + 按钮
     private var hoverButtons: [NSButton] = []
-    private var pillStack: NSStackView!
     private var cornerButtons: [NSButton] = []
     private var saveOrRevealButton: NSButton?   // 左上、右上、左下、右下
     private var toast: NSView!
     private var toastLabel: NSTextField!
+    private var toastIcon: NSImageView!
+    private var hovering = false
+    // 双指横扫
+    private var swipeDX: CGFloat = 0, swipeDY: CGFloat = 0
+    private enum SwipeAxis { case undecided, horizontal, ignored }
+    private var swipeAxis: SwipeAxis = .undecided
+    static let swipeThreshold: CGFloat = 70
     private let progress = CALayer()      // 底部倒计时细条
     private var downPoint: NSPoint?
     private var dragStarted = false
@@ -204,13 +214,11 @@ final class ThumbnailView: NSView, NSDraggingSource {
         let inner = bounds.insetBy(dx: Self.frameInset, dy: Self.frameInset)
         imageView.frame = inner
         hoverLayer.frame = inner
-        // 矮的卡片（扁图）三个按钮横排，否则竖排
-        pillStack.orientation = inner.height < 132 ? .horizontal : .vertical
-        // 角上按钮放在遮罩里（坐标相对图片区）
+        // 角上按钮（坐标相对图片区）：左上关闭，右上保存 / 在 Finder 中显示
         let d: CGFloat = 22, inset: CGFloat = 6
-        let xs = [inset, inner.width - inset - d], ys = [inner.height - inset - d, inset] // 非翻转坐标：上、下
+        let xs = [inset, inner.width - inset - d], y = inner.height - inset - d   // 非翻转坐标
         for (i, b) in cornerButtons.enumerated() {
-            b.frame = CGRect(x: xs[i % 2], y: ys[i / 2], width: d, height: d)
+            b.frame = CGRect(x: xs[i], y: y, width: d, height: d)
         }
         toast.frame.origin = CGPoint(x: (bounds.width - toast.frame.width) / 2, y: (bounds.height - toast.frame.height) / 2)
     }
@@ -218,55 +226,17 @@ final class ThumbnailView: NSView, NSDraggingSource {
     // MARK: 外观
 
     private func buildHoverLayer() {
+        // 不加遮罩，只是放按钮的透明层
         hoverLayer = NSView()
-        hoverLayer.wantsLayer = true
-        hoverLayer.layer?.backgroundColor = NSColor(white: 0, alpha: 0.42).cgColor
         hoverLayer.alphaValue = 0
         hoverLayer.autoresizingMask = [.width, .height]
         addSubview(hoverLayer)
-
-        // 中间两个主按钮
-        let copy = pill("复制", #selector(copyTapped))
-        let edit = pill("标注", #selector(editTapped))
-        let ocr = pill("识别文字", #selector(ocrTapped))
-        let mid = NSStackView(views: [copy, edit, ocr])
-        mid.orientation = .vertical
-        mid.spacing = 5
-        pillStack = mid
-        mid.translatesAutoresizingMaskIntoConstraints = false
-        hoverLayer.addSubview(mid)
-
-        // 四个角的小圆按钮
-        let close = circle("xmark", "关闭（文件保留）", #selector(closeTapped))
-        let pin = circle("pin.fill", "钉在屏幕上", #selector(pinTapped))
-        let trash = circle("trash", "删除", #selector(trashTapped))
-        // 右下角：还在缓存里时是「保存」，保存后变成「在 Finder 中显示」
-        let folder = circle("folder", "在 Finder 中显示", #selector(revealOrSaveTapped))
-        saveOrRevealButton = folder
-        cornerButtons = [close, pin, trash, folder]
+        let close = circle("xmark", "关闭（文件保留）· 也可以双指往右扫", #selector(closeTapped))
+        // 右上：还在缓存里时是「保存」，保存后变成「在 Finder 中显示」
+        let save = circle("folder", "在 Finder 中显示", #selector(revealOrSaveTapped))
+        saveOrRevealButton = save
+        cornerButtons = [close, save]
         refreshSaveState()
-        NSLayoutConstraint.activate([
-            mid.centerXAnchor.constraint(equalTo: hoverLayer.centerXAnchor),
-            mid.centerYAnchor.constraint(equalTo: hoverLayer.centerYAnchor),
-        ])
-    }
-
-    private func pill(_ title: String, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        b.isBordered = false
-        b.bezelStyle = .regularSquare
-        b.wantsLayer = true
-        b.layer?.backgroundColor = NSColor(white: 1, alpha: 0.95).cgColor
-        b.layer?.cornerRadius = 12
-        b.attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: NSColor(white: 0.1, alpha: 1),
-        ])
-        b.translatesAutoresizingMaskIntoConstraints = false
-        b.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        hoverButtons.append(b)
-        return b
     }
 
     private func circle(_ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
@@ -278,6 +248,8 @@ final class ThumbnailView: NSView, NSDraggingSource {
         b.wantsLayer = true
         b.layer?.backgroundColor = NSColor(white: 1, alpha: 0.9).cgColor
         b.layer?.cornerRadius = 11
+        b.layer?.borderWidth = 0.5                                       // 白图上也看得清
+        b.layer?.borderColor = NSColor(white: 0, alpha: 0.18).cgColor
         b.contentTintColor = NSColor(white: 0.15, alpha: 1)
         b.toolTip = tip
         b.imagePosition = .imageOnly
@@ -297,6 +269,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
         toast.alphaValue = 0
         let icon = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)!)
         icon.contentTintColor = .systemGreen
+        toastIcon = icon
         let row = NSStackView(views: [icon, toastLabel])
         row.spacing = 4
         row.frame = toast.bounds.insetBy(dx: 10, dy: 4)
@@ -328,8 +301,14 @@ final class ThumbnailView: NSView, NSDraggingSource {
         }
     }
 
-    func flash(_ text: String) {
+    private func setToast(_ text: String, symbol: String, tint: NSColor) {
         toastLabel.stringValue = text
+        toastIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        toastIcon.contentTintColor = tint
+    }
+
+    func flash(_ text: String) {
+        setToast(text, symbol: "checkmark.circle.fill", tint: .systemGreen)
         setHover(false)
         NSAnimationContext.runAnimationGroup { $0.duration = 0.12; toast.animator().alphaValue = 1 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
@@ -353,11 +332,13 @@ final class ThumbnailView: NSView, NSDraggingSource {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        hovering = true
         setHover(true)
         panel?.pauseTimer()
     }
 
     override func mouseExited(with event: NSEvent) {
+        hovering = false
         setHover(false)
         panel?.restartTimer()
     }
@@ -384,6 +365,97 @@ final class ThumbnailView: NSView, NSDraggingSource {
     }
     @objc private func trashTapped() { panel?.trash() }
     @objc private func closeTapped() { panel?.closeWithoutDelete() }
+    @objc private func saveTapped() { panel?.save() }
+    @objc private func revealTapped() { panel?.reveal() }
+
+    // MARK: 右键菜单
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let panel else { return }
+        let m = NSMenu()
+        func add(_ title: String, _ sel: Selector, _ symbol: String) {
+            let i = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            i.target = self
+            i.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            m.addItem(i)
+        }
+        add("复制", #selector(copyTapped), "doc.on.doc")
+        add("标注", #selector(editTapped), "pencil.tip.crop.circle")
+        add("识别文字", #selector(ocrTapped), "text.viewfinder")
+        add("钉在屏幕上", #selector(pinTapped), "pin")
+        m.addItem(.separator())
+        if History.isInCache(panel.url) {
+            add("保存到截图文件夹", #selector(saveTapped), "square.and.arrow.down")
+        } else {
+            add("在 Finder 中显示", #selector(revealTapped), "folder")
+        }
+        m.addItem(.separator())
+        add("移到废纸篓", #selector(trashTapped), "trash")
+        panel.pauseTimer()
+        NSMenu.popUpContextMenu(m, with: event, for: self)   // 菜单关掉才返回
+        if !hovering, panel.isPresented { panel.restartTimer() }
+    }
+
+    // MARK: 双指横扫：往右关闭，往左保存
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return }   // 只认触控板，忽略惯性
+        // 换算成手指方向：自然滚动时内容方向 = 手指方向
+        let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
+        let dx = event.scrollingDeltaX * sign, dy = event.scrollingDeltaY * sign
+        if event.phase.contains(.began) { swipe(.began, dx: 0, dy: 0) }
+        if event.phase.contains(.changed) { swipe(.changed, dx: dx, dy: dy) }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) { swipe(.ended, dx: 0, dy: 0) }
+    }
+
+    enum SwipeStep { case began, changed, ended }
+
+    /// 自检也直接调这个
+    func swipe(_ step: SwipeStep, dx: CGFloat, dy: CGFloat) {
+        guard let panel, panel.isPresented else { return }
+        switch step {
+        case .began:
+            swipeDX = 0; swipeDY = 0; swipeAxis = .undecided
+        case .changed:
+            swipeDX += dx; swipeDY += dy
+            if swipeAxis == .undecided, hypot(swipeDX, swipeDY) > 6 {
+                swipeAxis = abs(swipeDX) > abs(swipeDY) ? .horizontal : .ignored
+                if swipeAxis == .horizontal { panel.pauseTimer() }
+            }
+            guard swipeAxis == .horizontal else { return }
+            // 往右跟手；往左带阻力，最多挪 50
+            let offset = swipeDX > 0 ? swipeDX : max(-50, swipeDX * 0.5)
+            panel.setFrameOrigin(NSPoint(x: panel.homeOrigin.x + offset, y: panel.homeOrigin.y))
+            if swipeDX > Self.swipeThreshold {
+                setToast("关闭", symbol: "xmark.circle.fill", tint: .secondaryLabelColor)
+                toast.alphaValue = 1
+            } else if swipeDX < -Self.swipeThreshold {
+                let cached = History.isInCache(panel.url)
+                setToast(cached ? "保存" : "已保存", symbol: cached ? "square.and.arrow.down.fill" : "checkmark.circle.fill",
+                         tint: cached ? .controlAccentColor : .systemGreen)
+                toast.alphaValue = 1
+            } else {
+                toast.alphaValue = 0
+            }
+        case .ended:
+            guard swipeAxis == .horizontal else { swipeAxis = .undecided; return }
+            swipeAxis = .undecided
+            toast.alphaValue = 0
+            if swipeDX > Self.swipeThreshold {
+                panel.dismiss(slide: true)
+                return
+            }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 1.2, 0.4, 1)
+                panel.animator().setFrame(NSRect(origin: panel.homeOrigin, size: panel.frame.size), display: true)   // 窗口的 setFrameOrigin 不走动画
+            }
+            if swipeDX < -Self.swipeThreshold {
+                if History.isInCache(panel.url) { panel.save() } else { flash("已保存过") }
+            }
+            if !hovering { panel.restartTimer() }
+        }
+    }
 
     // MARK: 拖动 / 单击
     override func mouseDown(with event: NSEvent) {

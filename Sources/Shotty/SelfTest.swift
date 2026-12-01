@@ -111,6 +111,41 @@ enum SelfTest {
         }
     }
 
+    /// 双指横扫自检（配合 --history-file / --save-folder 用临时位置）：左扫保存、小幅右扫弹回、竖扫不动、大幅右扫关闭
+    @MainActor
+    static func runSwipe(image: URL, out: URL) {
+        var log: [String] = []
+        let cached = History.newCaptureURL()
+        try? FileManager.default.copyItem(at: image, to: cached)
+        History.shared.add(cached)
+        ThumbnailManager.shared.show(url: cached)
+        func swipe(_ v: ThumbnailView, _ dx: CGFloat, _ dy: CGFloat) {
+            v.swipe(.began, dx: 0, dy: 0)
+            for _ in 0..<10 { v.swipe(.changed, dx: dx / 10, dy: dy / 10) }
+            v.swipe(.ended, dx: 0, dy: 0)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard let p = ThumbnailManager.shared.debugPanels.first else { NSApp.terminate(nil); return }
+            let home = p.homeOrigin
+            log.append("开始 frame=\(p.frame.origin) home=\(home) 在缓存里: \(History.isInCache(p.url))")
+            swipe(p.debugView, -100, 0)
+            log.append("左扫后在缓存里: \(History.isInCache(p.url)) 文件在: \(p.url.deletingLastPathComponent().lastPathComponent) 存在: \(FileManager.default.fileExists(atPath: p.url.path))")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                log.append("左扫后 frame=\(p.frame.origin) home=\(home) 回原位: \(p.frame.origin == home) 还显示: \(p.isPresented)")
+                swipe(p.debugView, 30, 0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    log.append("右扫 30 后回原位: \(p.frame.origin == home) 还显示: \(p.isPresented)")
+                    swipe(p.debugView, 5, -120)
+                    log.append("竖扫后原位: \(p.frame.origin == home) 还显示: \(p.isPresented)")
+                    swipe(p.debugView, 120, 0)
+                    log.append("右扫 120 后还显示: \(p.isPresented)")
+                    try? log.joined(separator: "\n").write(to: out, atomically: true, encoding: .utf8)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
+                }
+            }
+        }
+    }
+
     /// 快捷键自检：用独立设置；模拟录制各种按键，检查保存、冲突提示、注册结果，最后渲染窗口
     @MainActor
     static func runShortcuts(outDir: URL) {
