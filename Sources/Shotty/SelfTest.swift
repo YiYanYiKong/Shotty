@@ -234,6 +234,43 @@ enum SelfTest {
         }
     }
 
+    /// 钉图自检（配合 --history-file / --save-folder）：右键菜单内容、透明度、穿透与恢复、保存、原始大小
+    @MainActor
+    static func runPin(image: URL, outDir: URL) {
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        var log: [String] = []
+        PinWindow.pin(url: image)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard let w = PinWindow.open.last else { NSApp.terminate(nil); return }
+            let m = w.contextMenu()
+            log.append("菜单: " + m.items.map { $0.isSeparatorItem ? "|" : $0.title }.joined(separator: " "))
+            func perform(_ title: String, in menu: NSMenu) {
+                guard let i = menu.items.first(where: { $0.title == title }), let a = i.action else { log.append("找不到 \(title)"); return }
+                NSApp.sendAction(a, to: i.target, from: i)
+            }
+            perform("50%", in: m.items.first { $0.title == "透明度" }!.submenu!)
+            log.append("选 50% 后透明度: \(w.alphaValue)")
+            perform("鼠标穿透", in: m)
+            log.append("穿透: \(w.ignoresMouseEvents) 有穿透: \(PinWindow.anyClickThrough)")
+            PinWindow.restoreAllClicks()
+            log.append("恢复后穿透: \(w.ignoresMouseEvents)")
+            perform("保存到截图文件夹", in: m)
+            log.append("保存后位置在截图文件夹: \(w.url.deletingLastPathComponent().path == Prefs.saveFolder.path) 文件存在: \(FileManager.default.fileExists(atPath: w.url.path)) 原图还在: \(FileManager.default.fileExists(atPath: image.path))")
+            log.append("保存后菜单项: \(w.contextMenu().items[1].title)")
+            perform("原始大小", in: m)
+            log.append("原始大小: \(w.frame.size)")
+            w.flash("透明度 50%")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("pin.png"))
+                }
+                try? log.joined(separator: "\n").write(to: outDir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     /// 双指横扫自检（配合 --history-file / --save-folder 用临时位置）：左扫保存、小幅右扫弹回、竖扫不动、大幅右扫关闭
     @MainActor
     static func runSwipe(image: URL, out: URL) {

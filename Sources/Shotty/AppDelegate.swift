@@ -100,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfTest.runOCREnter(image: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
+        if let i = args.firstIndex(of: "--selftest-pin"), i + 2 < args.count {
+            SelfTest.runPin(image: URL(fileURLWithPath: args[i + 1]), outDir: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
         if let i = args.firstIndex(of: "--selftest-crop"), i + 2 < args.count {
             SelfTest.runCrop(image: URL(fileURLWithPath: args[i + 1]), outDir: URL(fileURLWithPath: args[i + 2]))
             return
@@ -270,6 +274,20 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(text)
         menu.addItem(historyMenuItem())
         menu.addItem(NSMenuItem(title: "打开图片标注…", action: #selector(openEditorFromFile), keyEquivalent: ""))
+        if !PinWindow.open.isEmpty {
+            // 钉图：穿透后右键点不到，从这里恢复
+            let pins = NSMenuItem(title: "钉图（\(PinWindow.open.count)）", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            let restore = NSMenuItem(title: "恢复鼠标点击", action: #selector(restorePins), keyEquivalent: "")
+            restore.target = self
+            restore.isEnabled = PinWindow.anyClickThrough
+            sub.addItem(restore)
+            let closeAll = NSMenuItem(title: "关闭所有钉图", action: #selector(closeAllPins), keyEquivalent: "")
+            closeAll.target = self
+            sub.addItem(closeAll)
+            pins.submenu = sub
+            menu.addItem(pins)
+        }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "打开截图文件夹", action: #selector(openFolder), keyEquivalent: ""))
         let folder = NSMenuItem(title: "截图文件夹：\(Prefs.saveFolder.lastPathComponent)…", action: #selector(chooseFolder), keyEquivalent: "")
@@ -297,6 +315,8 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     @objc private func showShortcuts() { ShortcutsWindowController.show() }
+    @objc private func restorePins() { PinWindow.restoreAllClicks() }
+    @objc private func closeAllPins() { PinWindow.closeAll() }
 
     @objc private func openPrivacy() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
