@@ -143,12 +143,15 @@ final class OverlayController {
             return
         }
         guard let data = view.exportPNG() else { Log.write("完成：导出失败，取消（\(action)）"); cancel(); return }
+        // 记下选区在屏幕上的位置，之后钉图（直接钉或从缩略图钉）放回原处
+        let screenRect = view.window.map { $0.convertToScreen(view.convert(view.selection, to: nil)) }
         close()
         // 默认存到 Shotty 缓存（跟着历史自动清理）；开了「自动保存到文件夹」则直接存到截图文件夹
         let url = History.newCaptureURL()
         guard (try? data.write(to: url)) != nil else { Log.write("完成：写文件失败 \(url.path)"); NSSound.beep(); return }
         Log.write("完成：\(action) \(url.lastPathComponent) \(data.count / 1024) KB 选区 \(view.selection.integral)")
         History.shared.add(url)
+        if let screenRect { PinWindow.remember(rect: screenRect, for: url) }
         switch action {
         case .done:
             // ✓：只复制（文件在缓存里，供缩略图拖出和历史使用）

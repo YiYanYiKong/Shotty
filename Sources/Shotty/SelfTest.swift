@@ -239,9 +239,14 @@ enum SelfTest {
     static func runPin(image: URL, outDir: URL) {
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         var log: [String] = []
+        let vf = NSScreen.main!.visibleFrame
+        let isz = NSImage(contentsOf: image)?.size ?? NSSize(width: 3, height: 2)
+        let want = NSRect(x: vf.minX + 100, y: vf.minY + 120, width: 150, height: 150 * isz.height / isz.width)
+        PinWindow.remember(rect: want, for: image)
         PinWindow.pin(url: image)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             guard let w = PinWindow.open.last else { NSApp.terminate(nil); return }
+            log.append("原位: 左下 \(w.frame.origin == want.origin) 宽 \(w.frame.width)（应为 150） 初始透明度 \(w.alphaValue)（应为 1）")
             let m = w.contextMenu()
             log.append("菜单: " + m.items.map { $0.isSeparatorItem ? "|" : $0.title }.joined(separator: " "))
             func perform(_ title: String, in menu: NSMenu) {
@@ -254,11 +259,14 @@ enum SelfTest {
             log.append("穿透: \(w.ignoresMouseEvents) 有穿透: \(PinWindow.anyClickThrough)")
             PinWindow.restoreAllClicks()
             log.append("恢复后穿透: \(w.ignoresMouseEvents)")
+            w.setControlsVisible(true)
             perform("保存到截图文件夹", in: m)
             log.append("保存后位置在截图文件夹: \(w.url.deletingLastPathComponent().path == Prefs.saveFolder.path) 文件存在: \(FileManager.default.fileExists(atPath: w.url.path)) 原图还在: \(FileManager.default.fileExists(atPath: image.path))")
             log.append("保存后菜单项: \(w.contextMenu().items[1].title)")
             perform("原始大小", in: m)
             log.append("原始大小: \(w.frame.size)")
+            PinWindow.pin(url: image)
+            if let w2 = PinWindow.open.last, w2 !== w { log.append("第二张初始透明度: \(w2.alphaValue)（应为 1）"); w2.closePin() }
             w.flash("透明度 50%")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 if let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {

@@ -177,7 +177,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
     private enum SwipeAxis { case undecided, horizontal, ignored }
     private var swipeAxis: SwipeAxis = .undecided
     private var swipeActive = false   // 只认从缩略图上开始的手势（滑进来时正在滚动的不算）
-    static let swipeThreshold: CGFloat = 70
+    static let swipeThreshold: CGFloat = 40
     private let progress = CALayer()      // 底部倒计时细条
     private var downPoint: NSPoint?
     private var dragStarted = false
@@ -349,6 +349,7 @@ final class ThumbnailView: NSView, NSDraggingSource {
 
     override func mouseExited(with event: NSEvent) {
         hovering = false
+        if swipeActive { swipe(.ended, dx: 0, dy: 0) }   // 保险：扫到一半鼠标离开了，就按当前距离结束
         setHover(false)
         panel?.restartTimer()
     }
@@ -435,7 +436,15 @@ final class ThumbnailView: NSView, NSDraggingSource {
             }
             guard swipeAxis == .horizontal else { return }
             // 往右跟手；往左带阻力，最多挪 50
-            let offset = swipeDX > 0 ? swipeDX : max(-50, swipeDX * 0.5)
+            var offset = swipeDX > 0 ? swipeDX : max(-50, swipeDX * 0.5)
+            // 卡片别挪出鼠标底下：滚动事件只发给鼠标下面的窗口，挪出去就收不到后续事件、卡在半路。
+            // 是否触发看 swipeDX（实际扫的距离），不受这里限制
+            let m = NSEvent.mouseLocation
+            let home = NSRect(origin: panel.homeOrigin, size: panel.frame.size)
+            if NSMouseInRect(m, home, false) {
+                offset = min(offset, max(0, m.x - home.minX - 10))
+                offset = max(offset, -max(0, home.maxX - m.x - 10))
+            }
             panel.setFrameOrigin(NSPoint(x: panel.homeOrigin.x + offset, y: panel.homeOrigin.y))
             if swipeDX > Self.swipeThreshold {
                 setToast("关闭", symbol: "xmark.circle.fill", tint: .secondaryLabelColor)
