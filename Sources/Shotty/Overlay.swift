@@ -271,9 +271,13 @@ final class OverlayView: CanvasView {
         dim.fill()
 
         if let hole {
-            NSColor.systemBlue.setStroke()
+            // 1 点蓝线（和十字线、放大镜同色）+ 外面一圈淡白描边：深色背景、蓝色界面上也分得清
             let b = NSBezierPath(rect: hole.insetBy(dx: -0.5, dy: -0.5))
-            b.lineWidth = phase == .choosing ? 2 : 1
+            b.lineWidth = 3
+            NSColor.white.withAlphaComponent(0.5).setStroke()
+            b.stroke()
+            b.lineWidth = 1
+            NSColor.systemBlue.setStroke()
             b.stroke()
             if phase != .choosing || hole != bounds { drawSizeLabel(hole) }
         }
@@ -317,13 +321,37 @@ final class OverlayView: CanvasView {
         return pts.map { CGRect(x: $0.x - s / 2, y: $0.y - s / 2, width: s, height: s) }
     }
 
+    /// 调整大小的提示：四角 L 形折角 + 四边中点短横条，画在边框外侧不挡内容（拖动范围仍是 handleRects）
     private func drawHandles() {
-        for h in handleRects {
-            NSColor.white.setFill()
-            NSBezierPath(ovalIn: h).fill()
-            NSColor.systemBlue.setStroke()
-            NSBezierPath(ovalIn: h).stroke()
+        let r = selection.insetBy(dx: -1.5, dy: -1.5)
+        let t: CGFloat = 3                                   // 线宽
+        let arm = min(18, r.width / 3, r.height / 3)         // 折角臂长，选区很小时缩短
+        let bar = min(20, r.width / 3, r.height / 3)         // 中点横条长度
+        let p = NSBezierPath()
+        p.lineWidth = t
+        p.lineCapStyle = .square
+        p.lineJoinStyle = .miter
+        for (c, dx, dy) in [(CGPoint(x: r.minX, y: r.minY), 1.0, 1.0), (CGPoint(x: r.maxX, y: r.minY), -1.0, 1.0),
+                            (CGPoint(x: r.maxX, y: r.maxY), -1.0, -1.0), (CGPoint(x: r.minX, y: r.maxY), 1.0, -1.0)] {
+            p.move(to: CGPoint(x: c.x + dx * arm, y: c.y))
+            p.line(to: c)
+            p.line(to: CGPoint(x: c.x, y: c.y + dy * arm))
         }
+        if r.width > 60 {
+            p.move(to: CGPoint(x: r.midX - bar / 2, y: r.minY)); p.line(to: CGPoint(x: r.midX + bar / 2, y: r.minY))
+            p.move(to: CGPoint(x: r.midX - bar / 2, y: r.maxY)); p.line(to: CGPoint(x: r.midX + bar / 2, y: r.maxY))
+        }
+        if r.height > 60 {
+            p.move(to: CGPoint(x: r.minX, y: r.midY - bar / 2)); p.line(to: CGPoint(x: r.minX, y: r.midY + bar / 2))
+            p.move(to: CGPoint(x: r.maxX, y: r.midY - bar / 2)); p.line(to: CGPoint(x: r.maxX, y: r.midY + bar / 2))
+        }
+        // 蓝边白底：先画粗一点的蓝色当边，再在中间画白色
+        p.lineWidth = t + 2
+        NSColor.systemBlue.setStroke()
+        p.stroke()
+        p.lineWidth = t
+        NSColor.white.setStroke()
+        p.stroke()
     }
 
     private func drawMagnifier() {
